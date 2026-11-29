@@ -37,18 +37,39 @@ export const clearAllChatHistory = async () => {
   return response.data;
 };
 
-export const sendChatMessage = async (message, sessionId = null) => {
-  const response = await api.post('/ai/chat', { message, sessionId });
+const buildChatRequestPayload = (message, sessionId = null, file = null) => {
+  if (file) {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (message) formData.append('message', message);
+    if (sessionId) formData.append('sessionId', String(sessionId));
+    return { body: formData, isMultipart: true };
+  }
+  return {
+    body: JSON.stringify({ message, sessionId }),
+    isMultipart: false,
+  };
+};
+
+export const sendChatMessage = async (message, sessionId = null, file = null) => {
+  const { body, isMultipart } = buildChatRequestPayload(message, sessionId, file);
+  const response = await api.post(
+    '/ai/chat',
+    body,
+    isMultipart ? { headers: { 'Content-Type': 'multipart/form-data' } } : undefined,
+  );
   return response.data;
 };
 
 /**
  * Stream chat response over Server-Sent Events (SSE) for instant token-by-token UX.
+ * Supports optional uploaded file (Image, PDF, Word, Excel) via FormData.
  * Automatically refreshes JWT once if 401 occurs and falls back gracefully.
  */
 export const streamChatMessage = async ({
   message,
   sessionId = null,
+  file = null,
   signal,
   onMeta,
   onDelta,
@@ -59,15 +80,16 @@ export const streamChatMessage = async ({
   const endpoint = `${baseURL}/ai/chat/stream`;
 
   const openStream = async (token) => {
+    const { body, isMultipart } = buildChatRequestPayload(message, sessionId, file);
     return fetch(endpoint, {
       method: 'POST',
       credentials: 'include',
       signal,
       headers: {
-        'Content-Type': 'application/json',
+        ...(!isMultipart ? { 'Content-Type': 'application/json' } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },
-      body: JSON.stringify({ message, sessionId }),
+      body,
     });
   };
 

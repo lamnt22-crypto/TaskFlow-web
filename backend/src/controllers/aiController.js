@@ -1,8 +1,11 @@
 const { GoogleGenAI } = require('@google/genai');
 const { query, withTransaction } = require('../config/database');
-const pdfParse = require('pdf-parse');
-const mammoth = require('mammoth');
-const xlsx = require('xlsx');
+const {
+  DocumentValidationError,
+  parseUploadedDocument,
+  buildGeminiContents,
+  buildCompactBrief,
+} = require('../services/documentParser');
 
 const apiKey = process.env.GEMINI_API_KEY ? process.env.GEMINI_API_KEY.trim() : 'dummy-key';
 const ai = new GoogleGenAI({ apiKey });
@@ -155,10 +158,10 @@ function extractReplyAndSuggestions(rawText, userMessage = '') {
 }
 
 /**
- * Build prompt + fetch workspace & conversation context in parallel.
+ * Build prompt + fetch workspace, session attachments, & conversation context in parallel.
  */
-async function buildCopilotContext(userId, sessionId, message) {
-  const [categoriesResult, recentTasksResult, historyResult] = await Promise.all([
+async function buildCopilotContext(userId, sessionId, message, parsedDoc = null) {
+  const [categoriesResult, recentTasksResult, historyResult, attachmentsResult] = await Promise.all([
     query('SELECT id, name FROM categories WHERE user_id = $1', [userId]),
     query(
       `
@@ -178,6 +181,18 @@ async function buildCopilotContext(userId, sessionId, message) {
             WHERE user_id = $1 AND session_id = $2
             ORDER BY created_at DESC
             LIMIT 12
+          `,
+          [userId, sessionId],
+        )
+      : Promise.resolve({ rows: [] }),
+    sessionId
+      ? query(
+          `
+            SELECT file_name, mime_type, extracted_text, summary_brief, created_at
+            FROM chat_attachments
+            WHERE user_id = $1 AND session_id = $2
+            ORDER BY created_at DESC
+            LIMIT 3
           `,
           [userId, sessionId],
         )
@@ -219,6 +234,30 @@ async function buildCopilotContext(userId, sessionId, message) {
     });
   }
 
+  let documentContext = '';
+  if (parsedDoc) {
+    if (parsedDoc.inlinePart) {
+      documentContext = `CURRENTLY ATTACHED FILE (${parsedDoc.kind === 'image' ? 'Image' : 'Scanned PDF'}): "${parsedDoc.fileName}"
+The file is attached directly as a multimodal part in this request. Carefully inspect EVERY visible detail, table, deadline, heading, schedule, or exercise in the attached file before answering.${
+        parsedDoc.extractedText ? `\nPartial OCR/Text Note:\n${parsedDoc.extractedText}\n` : ''
+      }`;
+    } else {
+      documentContext = `CURRENTLY ATTACHED DOCUMENT: "${parsedDoc.fileName}" (${parsedDoc.kind})
+"""
+${parsedDoc.extractedText}
+"""\n`;
+    }
+  } else if (attachmentsResult.rows.length > 0) {
+    documentContext = 'Previously Uploaded Documents in This Conversation (Compact Context Briefs):\n';
+    attachmentsResult.rows.forEach((att, idx) => {
+      const brief = att.summary_brief || buildCompactBrief(att.extracted_text, 2200);
+      if (brief) {
+        documentContext += `--- Document ${idx + 1}: "${att.file_name}" ---\n${brief}\n`;
+      }
+    });
+  }
+
+  const hasDocInTurn = Boolean(parsedDoc || attachmentsResult.rows.length > 0);
   const today = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
 
   const prompt = `You are **TaskFlow AI Copilot** — a top-tier, empathetic, intelligent AI assistant built into the TaskFlow workspace.
@@ -227,7 +266,17 @@ Reply naturally in the user's language (default to Vietnamese if the user writes
 Capabilities & Behavior Rules:
 1. **Open-Ended Q&A & Deep Planning:** The user can ask you ANYTHING — project planning, learning roadmaps, coding, writing, brainstorming, study methods, career advice, or productivity strategy. Give direct, well-structured, insightful Markdown answers (use clear headings ###, bold key points, numbered steps or bullet points). Do NOT truncate helpful explanations arbitrarily — adapt length to complexity while staying crisp and actionable.
 2. **TaskFlow Workspace Awareness:** When asked about the user's tasks, priorities, overdue items, or task summaries, answer strictly and accurately using the real "User's TaskFlow Tasks Snapshot" below. Never invent tasks that are not in the snapshot.
-3. **Interactive Task Creation Cards (ONLY when the user explicitly wants to create/save tasks or break a task down into TaskFlow):**
+${
+  hasDocInTurn
+    ? `3. **Deep Document & Study Plan Coaching (ACTIVE DOCUMENT CONTEXT):**
+   - Ground your analysis, numbers, deadlines, chapters, and action steps STRICTLY in the uploaded document/image content. Never fabricate sections that do not exist in the file.
+   - When the user uploads a syllabus, outline, schedule, spreadsheet, PDF, Word file, or photo to learn or plan:
+     a) Summarize the core goal, scope, key milestones/topics, and critical deadlines extracted from the file.
+     b) Break down a practical, phase-by-phase / week-by-week / day-by-day execution or study roadmap tailored to the user's request.
+     c) Include a \`create_plan_batch\` JSON block (5 to 12 concrete, actionable tasks) when proposing a multi-step roadmap from a newly uploaded document OR when asked to save tasks, so the user can import it into TaskFlow in 1 click.
+`
+    : ''
+}4. **Interactive Task Creation Cards (ONLY when creating/saving tasks or converting an uploaded plan/roadmap into TaskFlow tasks):**
    - For creating a single task/reminder, append at the end of your text (BEFORE <<SUGGESTIONS>>):
 \`\`\`json
 {
@@ -253,7 +302,7 @@ Capabilities & Behavior Rules:
   ]
 }
 \`\`\`
-   - For converting a multi-step roadmap/plan into multiple TaskFlow tasks when requested, append:
+   - For converting a multi-step roadmap/plan into multiple TaskFlow tasks, append:
 \`\`\`json
 {
   "type": "create_plan_batch",
@@ -265,7 +314,7 @@ Capabilities & Behavior Rules:
 \`\`\`
    (Priority must be one of LOW, MEDIUM, HIGH, URGENT. Pick categoryId/categoryName from Available Categories or null.)
 
-4. **MANDATORY Follow-Up Suggestions:**
+5. **MANDATORY Follow-Up Suggestions:**
    At the VERY END of EVERY response (even general questions!), output 2 to 3 smart, contextual follow-up prompts tailored specifically to the user's goal and advancing the next logical step. Wrap them EXACTLY in this format:
 <<SUGGESTIONS>>["Gợi ý 1 ngắn gọn", "Gợi ý 2 sát mục tiêu", "Gợi ý 3 mở rộng thực tế"]<</SUGGESTIONS>>
    Keep each suggestion concise (under 65 characters) and in the same language as your response.
@@ -273,10 +322,11 @@ Capabilities & Behavior Rules:
 Current Date/Time: ${today}
 ${categoriesContext}
 ${tasksContext}
+${documentContext}
 ${conversationContext}
 Current User Message: "${message}"`;
 
-  return prompt;
+  return buildGeminiContents(prompt, parsedDoc);
 }
 
 /**
@@ -421,7 +471,7 @@ exports.getChatHistory = async (req, res) => {
 
     const result = await query(
       `
-        SELECT id, session_id, role, content, suggestions, created_at
+        SELECT id, session_id, role, content, suggestions, attachment_meta, created_at
         FROM chatmessages
         WHERE user_id = $1 AND session_id = $2
         ORDER BY created_at ASC
@@ -436,28 +486,126 @@ exports.getChatHistory = async (req, res) => {
   }
 };
 
+/**
+ * Persist user prompt, assistant reply, and compact document brief for multi-turn efficiency.
+ */
+async function persistCopilotExchange({
+  userId,
+  sessionId,
+  userMessage,
+  cleanReply,
+  suggestions,
+  attachmentMeta,
+  parsedDoc,
+}) {
+  await withTransaction(async (client) => {
+    await client.query(
+      'INSERT INTO chatmessages (user_id, session_id, role, content, attachment_meta) VALUES ($1, $2, $3, $4, $5)',
+      [
+        userId,
+        sessionId,
+        'user',
+        userMessage,
+        attachmentMeta ? JSON.stringify(attachmentMeta) : null,
+      ],
+    );
+    await client.query(
+      'INSERT INTO chatmessages (user_id, session_id, role, content, suggestions) VALUES ($1, $2, $3, $4, $5)',
+      [userId, sessionId, 'assistant', cleanReply, JSON.stringify(suggestions)],
+    );
+
+    if (parsedDoc) {
+      const storedText = parsedDoc.extractedText || buildCompactBrief(cleanReply, 3500);
+      const summaryBrief = buildCompactBrief(
+        parsedDoc.extractedText
+          ? `${parsedDoc.extractedText.slice(0, 1400)}\n\n[AI Analysis Summary]\n${cleanReply}`
+          : cleanReply,
+        2400,
+      );
+      await client.query(
+        `
+          INSERT INTO chat_attachments
+            (user_id, session_id, file_name, mime_type, file_size, extracted_text, summary_brief)
+          VALUES ($1, $2, $3, $4, $5, $6, $7)
+        `,
+        [
+          userId,
+          sessionId,
+          parsedDoc.fileName,
+          parsedDoc.mimeType,
+          parsedDoc.fileSize,
+          storedText,
+          summaryBrief,
+        ],
+      );
+    }
+  });
+}
+
+/**
+ * Parse incoming chat request + optional file before starting AI generation or SSE stream.
+ */
+async function prepareCopilotRequest(req) {
+  const userId = req.user.id || req.user.userId;
+  const rawMessage = String(req.body?.message || '').trim();
+  const requestedSessionId = req.body?.sessionId ? parseInt(req.body.sessionId, 10) : null;
+  const file = req.file || null;
+
+  if (!rawMessage && !file) {
+    throw new DocumentValidationError('Vui lòng nhập tin nhắn hoặc đính kèm tệp tài liệu.', 400);
+  }
+
+  const parsedDoc = file ? await parseUploadedDocument(file) : null;
+  const effectiveMessage =
+    rawMessage ||
+    `Hãy phân tích thật kỹ tài liệu "${parsedDoc.fileName}", tóm tắt các điểm cốt lõi và lập kế hoạch hành động chi tiết từng bước giúp tôi.`;
+
+  const attachmentMeta = parsedDoc
+    ? {
+        fileName: parsedDoc.fileName,
+        mimeType: parsedDoc.mimeType,
+        fileSize: parsedDoc.fileSize,
+        kind: parsedDoc.kind,
+      }
+    : null;
+
+  const sessionTitleSeed = rawMessage || `Phân tích: ${parsedDoc?.fileName || 'Tài liệu'}`;
+  const { sessionId, sessionTitle } = await resolveOrCreateSession(
+    userId,
+    Number.isFinite(requestedSessionId) ? requestedSessionId : null,
+    sessionTitleSeed,
+  );
+
+  const contents = await buildCopilotContext(userId, sessionId, effectiveMessage, parsedDoc);
+
+  return {
+    userId,
+    sessionId,
+    sessionTitle,
+    effectiveMessage,
+    parsedDoc,
+    attachmentMeta,
+    contents,
+  };
+}
+
 exports.chat = async (req, res) => {
   const startedAt = Date.now();
   try {
-    const { message, sessionId: requestedSessionId } = req.body;
-    const userId = req.user.id || req.user.userId;
-
-    if (!message || !String(message).trim()) {
-      return res.status(400).json({ message: 'Message is required' });
-    }
-
-    const { sessionId, sessionTitle } = await resolveOrCreateSession(
+    const {
       userId,
-      requestedSessionId ? parseInt(requestedSessionId, 10) : null,
-      message,
-    );
-
-    const prompt = await buildCopilotContext(userId, sessionId, message);
+      sessionId,
+      sessionTitle,
+      effectiveMessage,
+      parsedDoc,
+      attachmentMeta,
+      contents,
+    } = await prepareCopilotRequest(req);
 
     let rawText = '';
     try {
       const result = await withFastChatFallback((model, config) =>
-        ai.models.generateContent({ model, contents: prompt, ...(config ? { config } : {}) }),
+        ai.models.generateContent({ model, contents, ...(config ? { config } : {}) }),
       );
       rawText = result.text || '';
     } catch (aiError) {
@@ -469,17 +617,16 @@ exports.chat = async (req, res) => {
       return res.status(500).json({ message: errMsg });
     }
 
-    const { cleanReply, suggestions } = extractReplyAndSuggestions(rawText, message);
+    const { cleanReply, suggestions } = extractReplyAndSuggestions(rawText, effectiveMessage);
 
-    await withTransaction(async (client) => {
-      await client.query(
-        'INSERT INTO chatmessages (user_id, session_id, role, content) VALUES ($1, $2, $3, $4)',
-        [userId, sessionId, 'user', message],
-      );
-      await client.query(
-        'INSERT INTO chatmessages (user_id, session_id, role, content, suggestions) VALUES ($1, $2, $3, $4, $5)',
-        [userId, sessionId, 'assistant', cleanReply, JSON.stringify(suggestions)],
-      );
+    await persistCopilotExchange({
+      userId,
+      sessionId,
+      userMessage: effectiveMessage,
+      cleanReply,
+      suggestions,
+      attachmentMeta,
+      parsedDoc,
     });
 
     res.status(200).json({
@@ -487,9 +634,13 @@ exports.chat = async (req, res) => {
       suggestions,
       sessionId,
       sessionTitle,
+      attachmentMeta,
       latencyMs: Date.now() - startedAt,
     });
   } catch (error) {
+    if (error instanceof DocumentValidationError) {
+      return res.status(error.statusCode || 400).json({ message: error.message });
+    }
     console.error('Error in chat:', error);
     res.status(500).json({ message: 'Server error during AI chat' });
   }
@@ -498,12 +649,15 @@ exports.chat = async (req, res) => {
 exports.chatStream = async (req, res) => {
   const startedAt = Date.now();
   try {
-    const { message, sessionId: requestedSessionId } = req.body;
-    const userId = req.user.id || req.user.userId;
-
-    if (!message || !String(message).trim()) {
-      return res.status(400).json({ message: 'Message is required' });
-    }
+    const {
+      userId,
+      sessionId,
+      sessionTitle,
+      effectiveMessage,
+      parsedDoc,
+      attachmentMeta,
+      contents,
+    } = await prepareCopilotRequest(req);
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -515,15 +669,7 @@ exports.chatStream = async (req, res) => {
       res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
     };
 
-    const { sessionId, sessionTitle } = await resolveOrCreateSession(
-      userId,
-      requestedSessionId ? parseInt(requestedSessionId, 10) : null,
-      message,
-    );
-
-    sendEvent('meta', { sessionId, sessionTitle });
-
-    const prompt = await buildCopilotContext(userId, sessionId, message);
+    sendEvent('meta', { sessionId, sessionTitle, attachmentMeta });
 
     let fullRaw = '';
     let emittedLength = 0;
@@ -533,7 +679,7 @@ exports.chatStream = async (req, res) => {
 
     try {
       const stream = await withFastChatFallback((model, config) =>
-        ai.models.generateContentStream({ model, contents: prompt, ...(config ? { config } : {}) }),
+        ai.models.generateContentStream({ model, contents, ...(config ? { config } : {}) }),
       );
 
       for await (const chunk of stream) {
@@ -573,17 +719,16 @@ exports.chatStream = async (req, res) => {
       return res.end();
     }
 
-    const { cleanReply, suggestions } = extractReplyAndSuggestions(fullRaw, message);
+    const { cleanReply, suggestions } = extractReplyAndSuggestions(fullRaw, effectiveMessage);
 
-    await withTransaction(async (client) => {
-      await client.query(
-        'INSERT INTO chatmessages (user_id, session_id, role, content) VALUES ($1, $2, $3, $4)',
-        [userId, sessionId, 'user', message],
-      );
-      await client.query(
-        'INSERT INTO chatmessages (user_id, session_id, role, content, suggestions) VALUES ($1, $2, $3, $4, $5)',
-        [userId, sessionId, 'assistant', cleanReply, JSON.stringify(suggestions)],
-      );
+    await persistCopilotExchange({
+      userId,
+      sessionId,
+      userMessage: effectiveMessage,
+      cleanReply,
+      suggestions,
+      attachmentMeta,
+      parsedDoc,
     });
 
     sendEvent('done', {
@@ -591,10 +736,14 @@ exports.chatStream = async (req, res) => {
       suggestions,
       sessionId,
       sessionTitle,
+      attachmentMeta,
       latencyMs: Date.now() - startedAt,
     });
     res.end();
   } catch (error) {
+    if (error instanceof DocumentValidationError) {
+      return res.status(error.statusCode || 400).json({ message: error.message });
+    }
     console.error('Error in chatStream:', error);
     if (!res.headersSent) {
       res.status(500).json({ message: 'Server error during AI chat stream' });
@@ -808,58 +957,27 @@ exports.generatePlanFromFile = async (req, res) => {
     const { goal, audience, durationDays } = req.body;
 
     if (!file) {
-      return res.status(400).json({ message: 'File is required' });
+      return res.status(400).json({ message: 'Vui lòng chọn tài liệu hoặc hình ảnh.' });
     }
 
-    let extractedText = '';
-    const mimeType = file.mimetype;
-    const extension = file.originalname.split('.').pop().toLowerCase();
-
+    let parsedDoc;
     try {
-      if (mimeType === 'application/pdf' || extension === 'pdf') {
-        const data = await pdfParse(file.buffer);
-        extractedText = data.text;
-      } else if (
-        mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' ||
-        extension === 'docx'
-      ) {
-        const result = await mammoth.extractRawText({ buffer: file.buffer });
-        extractedText = result.value;
-      } else if (
-        mimeType === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ||
-        mimeType === 'application/vnd.ms-excel' ||
-        ['xls', 'xlsx'].includes(extension)
-      ) {
-        const workbook = xlsx.read(file.buffer, { type: 'buffer' });
-        const sheetName = workbook.SheetNames[0];
-        const sheet = workbook.Sheets[sheetName];
-        extractedText = xlsx.utils.sheet_to_txt(sheet);
-      } else {
-        return res
-          .status(400)
-          .json({ message: 'Unsupported file format. Please upload PDF, Word (docx), or Excel.' });
-      }
+      parsedDoc = await parseUploadedDocument(file);
     } catch (err) {
+      if (err instanceof DocumentValidationError) {
+        return res.status(err.statusCode || 400).json({ message: err.message });
+      }
       console.error('Error parsing file:', err);
-      return res.status(500).json({ message: 'Failed to extract text from the file.' });
+      return res.status(500).json({ message: 'Không thể đọc nội dung từ tệp này.' });
     }
 
-    if (!extractedText || extractedText.trim().length === 0) {
-      return res
-        .status(400)
-        .json({ message: 'Could not extract any text from the file or the file is empty.' });
-    }
+    const docSection = parsedDoc.inlinePart
+      ? `Attached ${parsedDoc.kind === 'image' ? 'Image' : 'Scanned PDF'} File: "${parsedDoc.fileName}" (inspect every visible detail in the attached file).`
+      : `Document Content (extracted from "${parsedDoc.fileName}", type=${parsedDoc.kind}):\n"""\n${parsedDoc.extractedText}\n"""`;
 
-    if (extractedText.length > 15000) {
-      extractedText = extractedText.substring(0, 15000) + '... (truncated)';
-    }
-
-    const prompt = `You are an expert project manager and planner. 
-The user has provided a document containing context for a plan they want to create.
-Document Content (Text extracted from file):
-"""
-${extractedText}
-"""
+    const prompt = `You are an expert project manager and planner.
+The user has provided a document/image containing context for a plan they want to create.
+${docSection}
 
 Additional User Instructions:
 Goal / Context (Mục tiêu bổ sung): "${goal || 'Dựa vào nội dung tài liệu'}"
@@ -876,10 +994,12 @@ For each task, provide:
 
 Respond ONLY in valid JSON format. It must be an array of objects. Do not wrap with \`\`\`json or any markdown formatting.`;
 
+    const contents = buildGeminiContents(prompt, parsedDoc);
+
     let plan = [];
     try {
       const result = await withModelFallback((model) =>
-        ai.models.generateContent({ model, contents: prompt }),
+        ai.models.generateContent({ model, contents }),
       );
       let cleanedText = (result.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
       const startIdx = cleanedText.indexOf('[');
@@ -892,7 +1012,7 @@ Respond ONLY in valid JSON format. It must be an array of objects. Do not wrap w
       console.error('AI Generation Error:', aiError);
       return res.status(500).json({
         message:
-          'Failed to generate plan from file with AI. It might have returned invalid JSON or the file text was too complex.',
+          'Không thể tạo kế hoạch từ tài liệu lúc này. Vui lòng thử lại với tệp rõ nét hơn.',
       });
     }
 

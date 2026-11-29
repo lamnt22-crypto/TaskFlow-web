@@ -112,11 +112,25 @@ const SCHEMA_SQL = `
     role VARCHAR(50) NOT NULL,
     content TEXT NOT NULL,
     suggestions JSONB NULL,
+    attachment_meta JSONB NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
   );
 
   ALTER TABLE chatmessages ADD COLUMN IF NOT EXISTS session_id INT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE;
   ALTER TABLE chatmessages ADD COLUMN IF NOT EXISTS suggestions JSONB NULL;
+  ALTER TABLE chatmessages ADD COLUMN IF NOT EXISTS attachment_meta JSONB NULL;
+
+  CREATE TABLE IF NOT EXISTS chat_attachments (
+    id SERIAL PRIMARY KEY,
+    user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id INT NOT NULL REFERENCES chat_sessions(id) ON DELETE CASCADE,
+    file_name VARCHAR(255) NOT NULL,
+    mime_type VARCHAR(120) NOT NULL,
+    file_size INT NOT NULL,
+    extracted_text TEXT NULL,
+    summary_brief TEXT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  );
 
   CREATE TABLE IF NOT EXISTS dailyactivity (
     id SERIAL PRIMARY KEY,
@@ -135,6 +149,7 @@ const SCHEMA_SQL = `
   CREATE INDEX IF NOT EXISTS ix_refreshtokens_user_id ON refreshtokens(user_id);
   CREATE INDEX IF NOT EXISTS ix_chat_sessions_user_id ON chat_sessions(user_id, updated_at DESC);
   CREATE INDEX IF NOT EXISTS ix_chatmessages_user_session ON chatmessages(user_id, session_id, created_at ASC);
+  CREATE INDEX IF NOT EXISTS ix_chat_attachments_session ON chat_attachments(user_id, session_id, created_at DESC);
 `;
 
 let schemaReadyPromise = null;

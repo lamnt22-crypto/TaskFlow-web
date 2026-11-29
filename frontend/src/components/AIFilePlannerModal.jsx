@@ -2,6 +2,13 @@ import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { generatePlanFromFile } from '../services/aiService';
 import { createTask } from '../services/taskService';
+import {
+  ACCEPTED_COPILOT_FILES,
+  MAX_COPILOT_FILE_BYTES,
+  formatFileSize,
+  getFileVisualInfo,
+  optimizeImageForUpload,
+} from '../utils/fileHelpers';
 import toast from 'react-hot-toast';
 
 const AIFilePlannerModal = ({ isOpen, onClose, onPlanCreated }) => {
@@ -27,18 +34,19 @@ const AIFilePlannerModal = ({ isOpen, onClose, onPlanCreated }) => {
   const handleGenerate = async (e) => {
     e.preventDefault();
     if (!file) {
-      toast.error('Vui lòng tải lên một tài liệu tham khảo.');
+      toast.error('Vui lòng tải lên một tài liệu hoặc hình ảnh.');
       return;
     }
-    if (file.size > 5 * 1024 * 1024) {
-      toast.error('File quá lớn. Vui lòng chọn file dưới 5MB.');
+    if (file.size > MAX_COPILOT_FILE_BYTES) {
+      toast.error('File quá lớn. Vui lòng chọn file dưới 10MB.');
       return;
     }
-    
+
     setStep(2);
     try {
+      const preparedFile = await optimizeImageForUpload(file);
       const form = new FormData();
-      form.append('file', file);
+      form.append('file', preparedFile);
       if (formData.goal) form.append('goal', formData.goal);
       if (formData.audience) form.append('audience', formData.audience);
       form.append('durationDays', formData.durationDays);
@@ -142,25 +150,27 @@ const AIFilePlannerModal = ({ isOpen, onClose, onPlanCreated }) => {
                 className="p-8 space-y-6"
               >
                 <div>
-                  <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">Tài liệu tham khảo (PDF, Word, Excel) *</label>
-                  <div className={`border-2 border-dashed rounded-xl p-6 text-center hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer relative ${file ? 'border-indigo-400 bg-indigo-50/30' : 'border-slate-300 dark:border-slate-700'}`}>
+                  <label className="block text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Tài liệu hoặc Hình ảnh tham khảo (Ảnh, PDF, Word, Excel) *
+                  </label>
+                  <div className={`border-2 border-dashed rounded-xl p-6 text-center hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer relative ${file ? 'border-indigo-400 bg-indigo-50/30 dark:bg-indigo-950/20' : 'border-slate-300 dark:border-slate-700'}`}>
                     <input 
                       type="file" 
                       onChange={(e) => setFile(e.target.files[0])}
-                      accept=".pdf,.doc,.docx,.xls,.xlsx"
+                      accept={ACCEPTED_COPILOT_FILES}
                       className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                     />
                     {file ? (
                       <div className="flex flex-col items-center gap-2">
-                        <span className="text-4xl">📄</span>
-                        <span className="text-sm font-bold text-indigo-600">{file.name}</span>
-                        <span className="text-xs text-slate-500">{(file.size / 1024 / 1024).toFixed(2)} MB</span>
+                        <span className="text-4xl">{getFileVisualInfo(file.name, file.type).icon}</span>
+                        <span className="text-sm font-bold text-indigo-600 dark:text-indigo-400 break-all">{file.name}</span>
+                        <span className="text-xs text-slate-500">{formatFileSize(file.size)}</span>
                       </div>
                     ) : (
                       <div className="flex flex-col items-center gap-2">
                         <span className="text-4xl opacity-50">📁</span>
-                        <span className="text-sm font-medium text-slate-600 dark:text-slate-400">Kéo thả hoặc click để tải lên file</span>
-                        <span className="text-xs text-slate-400">Hỗ trợ: PDF, DOCX, XLSX (Max 5MB)</span>
+                        <span className="text-sm font-medium text-slate-600 dark:text-slate-400">Kéo thả hoặc click để tải lên tệp / ảnh</span>
+                        <span className="text-xs text-slate-400">Hỗ trợ: PNG/JPG/WEBP, PDF (cả scan), DOCX, XLSX/CSV (Max 10MB)</span>
                       </div>
                     )}
                   </div>

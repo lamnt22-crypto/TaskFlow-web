@@ -19,6 +19,13 @@ import HolographicOrb3D from './HolographicOrb3D';
 import MarkdownMessage from './MarkdownMessage';
 import { triggerHaptic } from '../utils/haptics';
 import { sounds } from '../utils/soundEffects';
+import {
+  ACCEPTED_COPILOT_FILES,
+  MAX_COPILOT_FILE_BYTES,
+  formatFileSize,
+  getFileVisualInfo,
+  optimizeImageForUpload,
+} from '../utils/fileHelpers';
 
 const parseMessageContent = (content) => {
   if (!content) return { text: '', data: null };
@@ -277,9 +284,13 @@ const AIChatbot = () => {
   const [isStreaming, setIsStreaming] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState(null);
+  const [attachedFile, setAttachedFile] = useState(null);
+  const [attachmentPreviewUrl, setAttachmentPreviewUrl] = useState(null);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
 
   const messagesEndRef = useRef(null);
   const inputRef = useRef(null);
+  const fileInputRef = useRef(null);
   const abortControllerRef = useRef(null);
   const hasBootstrappedRef = useRef(false);
 
@@ -397,16 +408,74 @@ const AIChatbot = () => {
     }
   };
 
+  const clearAttachedFile = () => {
+    if (attachmentPreviewUrl) {
+      URL.revokeObjectURL(attachmentPreviewUrl);
+    }
+    setAttachedFile(null);
+    setAttachmentPreviewUrl(null);
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  useEffect(() => {
+    return () => {
+      if (attachmentPreviewUrl) URL.revokeObjectURL(attachmentPreviewUrl);
+    };
+  }, [attachmentPreviewUrl]);
+
+  const handleSelectFile = async (rawFile) => {
+    if (!rawFile) return;
+    if (rawFile.size > MAX_COPILOT_FILE_BYTES) {
+      toast.error(isVi ? 'Tệp vượt quá giới hạn tối đa 10MB.' : 'File exceeds the 10MB limit.');
+      return;
+    }
+    const lowerName = String(rawFile.name || '').toLowerCase();
+    if (lowerName.endsWith('.doc')) {
+      toast.error(
+        isVi
+          ? 'Định dạng .doc cũ chưa hỗ trợ trực tiếp — hãy lưu thành .docx hoặc .pdf nhé.'
+          : 'Legacy .doc is unsupported — please save as .docx or .pdf.',
+      );
+      return;
+    }
+
+    const prepared = await optimizeImageForUpload(rawFile);
+    if (attachmentPreviewUrl) URL.revokeObjectURL(attachmentPreviewUrl);
+    setAttachedFile(prepared);
+    if (String(prepared.type || '').startsWith('image/')) {
+      setAttachmentPreviewUrl(URL.createObjectURL(prepared));
+    } else {
+      setAttachmentPreviewUrl(null);
+    }
+    setTimeout(() => inputRef.current?.focus(), 40);
+  };
+
   const handleStopStreaming = () => {
     abortControllerRef.current?.abort();
     setIsStreaming(false);
   };
 
   const sendPrompt = async (promptText) => {
-    const userMessage = String(promptText || '').trim();
-    if (!userMessage || isStreaming) return;
+    const rawText = String(promptText || '').trim();
+    const pendingFile = attachedFile;
+    if ((!rawText && !pendingFile) || isStreaming) return;
+
+    const displayMessage =
+      rawText ||
+      (isVi
+        ? `Phân tích tệp "${pendingFile.name}" và lập kế hoạch chi tiết giúp tôi.`
+        : `Analyze "${pendingFile.name}" carefully and create a detailed action plan.`);
+
+    const optimisticAttachmentMeta = pendingFile
+      ? {
+          fileName: pendingFile.name,
+          mimeType: pendingFile.type,
+          fileSize: pendingFile.size,
+        }
+      : null;
 
     setInput('');
+    clearAttachedFile();
     setConfirmClearAll(false);
 
     const tempUserId = `user-${Date.now()}`;
@@ -414,7 +483,13 @@ const AIChatbot = () => {
 
     setMessages((prev) => [
       ...prev,
-      { id: tempUserId, role: 'user', content: userMessage, created_at: new Date().toISOString() },
+      {
+        id: tempUserId,
+        role: 'user',
+        content: displayMessage,
+        attachment_meta: optimisticAttachmentMeta,
+        created_at: new Date().toISOString(),
+      },
       { id: tempBotId, role: 'assistant', content: '', suggestions: [], isStreaming: true, created_at: new Date().toISOString() },
     ]);
 
@@ -426,8 +501,9 @@ const AIChatbot = () => {
 
     try {
       await streamChatMessage({
-        message: userMessage,
+        message: rawText,
         sessionId: activeSessionId,
+        file: pendingFile,
         signal: controller.signal,
         onMeta: (meta) => {
           if (meta?.sessionId) {
@@ -475,7 +551,7 @@ const AIChatbot = () => {
 
       // Fallback to non-streaming POST /ai/chat
       try {
-        const res = await sendChatMessage(userMessage, resolvedSessionId);
+        const res = await sendChatMessage(rawText, resolvedSessionId, pendingFile);
         if (res?.sessionId) setActiveSessionId(res.sessionId);
         setMessages((prev) =>
           prev.map((m) =>
@@ -854,8 +930,35 @@ const AIChatbot = () => {
                 )}
               </AnimatePresence>
 
-              {/* Main Conversation Column */}
-              <div className="flex-1 flex flex-col min-w-0 h-full">
+              {/* Main Conversation Column (Supports Drag & Drop File Upload) */}
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (!isStreaming) setIsDraggingFile(true);
+                }}
+                onDragLeave={(e) => {
+                  e.preventDefault();
+                  if (!e.currentTarget.contains(e.relatedTarget)) {
+                    setIsDraggingFile(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setIsDraggingFile(false);
+                  if (isStreaming) return;
+                  const dropped = e.dataTransfer?.files?.[0];
+                  if (dropped) handleSelectFile(dropped);
+                }}
+                className="flex-1 flex flex-col min-w-0 h-full relative"
+              >
+                {isDraggingFile && (
+                  <div className="absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-indigo-500 bg-indigo-50/90 dark:bg-slate-900/90 backdrop-blur-sm flex flex-col items-center justify-center text-center p-4 pointer-events-none">
+                    <span className="text-3xl mb-2">📎</span>
+                    <p className="text-sm font-bold text-indigo-700 dark:text-cyan-300">
+                      {isVi ? 'Thả ảnh, PDF, Word hoặc Excel vào đây để AI phân tích' : 'Drop Image, PDF, Word, or Excel here to analyze'}
+                    </p>
+                  </div>
+                )}
                 <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4 custom-scrollbar">
                   {isLoadingHistory ? (
                     <div className="flex flex-col gap-3 py-8">
@@ -932,9 +1035,24 @@ const AIChatbot = () => {
                               }`}
                             >
                               {isUser ? (
-                                <p className="text-[13.5px] sm:text-sm leading-relaxed whitespace-pre-wrap break-words">
-                                  {text}
-                                </p>
+                                <div className="space-y-2">
+                                  {msg.attachment_meta?.fileName && (
+                                    <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-white/15 border border-white/20 text-xs font-semibold max-w-full">
+                                      <span className="shrink-0">
+                                        {getFileVisualInfo(msg.attachment_meta.fileName, msg.attachment_meta.mimeType).icon}
+                                      </span>
+                                      <span className="truncate">{msg.attachment_meta.fileName}</span>
+                                      {msg.attachment_meta.fileSize ? (
+                                        <span className="text-[10px] opacity-80 shrink-0">
+                                          ({formatFileSize(msg.attachment_meta.fileSize)})
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  )}
+                                  <p className="text-[13.5px] sm:text-sm leading-relaxed whitespace-pre-wrap break-words">
+                                    {text}
+                                  </p>
+                                </div>
                               ) : msg.isStreaming && !text ? (
                                 <div className="flex items-center gap-1.5 py-1.5 px-1">
                                   <span className="w-2 h-2 bg-cyan-400 rounded-full animate-bounce" />
@@ -998,11 +1116,73 @@ const AIChatbot = () => {
                   <div ref={messagesEndRef} />
                 </div>
 
+                {/* Attached File / Image Preview Bar */}
+                {attachedFile && (
+                  <div className="px-3 pt-2.5 pb-1 bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-white/10 shrink-0">
+                    <div className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-indigo-50/80 dark:bg-slate-900 border border-indigo-200/80 dark:border-cyan-500/30">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {attachmentPreviewUrl ? (
+                          <img
+                            src={attachmentPreviewUrl}
+                            alt={attachedFile.name}
+                            className="w-10 h-10 rounded-lg object-cover border border-indigo-200 dark:border-white/15 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/10 flex items-center justify-center text-lg shrink-0">
+                            {getFileVisualInfo(attachedFile.name, attachedFile.type).icon}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                            {attachedFile.name}
+                          </p>
+                          <p className="text-[10px] font-semibold text-indigo-600 dark:text-cyan-300">
+                            {getFileVisualInfo(attachedFile.name, attachedFile.type).tag} • {formatFileSize(attachedFile.size)}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={clearAttachedFile}
+                        disabled={isStreaming}
+                        className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition-colors shrink-0 cursor-pointer"
+                        title={isVi ? 'Bỏ tệp đính kèm' : 'Remove attachment'}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {/* Input Bar */}
                 <form
                   onSubmit={handleSubmit}
-                  className="p-3 bg-white dark:bg-slate-950 border-t border-slate-200 dark:border-white/10 flex items-end gap-2 shrink-0"
+                  className={`p-3 bg-white dark:bg-slate-950 ${attachedFile ? '' : 'border-t border-slate-200 dark:border-white/10'} flex items-end gap-2 shrink-0`}
                 >
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept={ACCEPTED_COPILOT_FILES}
+                    onChange={(e) => handleSelectFile(e.target.files?.[0])}
+                    className="hidden"
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isStreaming}
+                    title={isVi ? 'Đính kèm Ảnh, PDF, Word, Excel' : 'Attach Image, PDF, Word, Excel'}
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                      attachedFile
+                        ? 'bg-indigo-600 text-white shadow-sm'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-cyan-300'
+                    }`}
+                  >
+                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.172 7l-6.586 6.586a2 2 0 102.828 2.828l6.414-6.586a4 4 0 00-5.656-5.656l-6.415 6.585a6 6 0 108.486 8.486L20.5 13" />
+                    </svg>
+                  </button>
+
                   <button
                     type="button"
                     onClick={handleVoiceInput}
@@ -1025,14 +1205,32 @@ const AIChatbot = () => {
                     value={input}
                     onChange={(e) => setInput(e.target.value)}
                     onKeyDown={handleKeyDown}
+                    onPaste={(e) => {
+                      const items = e.clipboardData?.items;
+                      if (!items) return;
+                      for (const item of items) {
+                        if (item.type.startsWith('image/')) {
+                          const pastedImg = item.getAsFile();
+                          if (pastedImg) {
+                            e.preventDefault();
+                            handleSelectFile(pastedImg);
+                            break;
+                          }
+                        }
+                      }
+                    }}
                     placeholder={
                       isListening
                         ? isVi
                           ? 'Đang nghe...'
                           : 'Listening...'
-                        : isVi
-                          ? 'Hỏi bất cứ điều gì hoặc nhờ lập kế hoạch...'
-                          : 'Ask anything or build a plan...'
+                        : attachedFile
+                          ? isVi
+                            ? 'Nhập mục tiêu muốn phân tích từ tệp này (hoặc nhấn Gửi ngay)...'
+                            : 'Describe your goal for this file (or hit Send)...'
+                          : isVi
+                            ? 'Hỏi gì cũng được, hoặc dán ảnh / gửi PDF, Word, Excel...'
+                            : 'Ask anything, or attach Image / PDF / Word / Excel...'
                     }
                     className="flex-1 bg-slate-100 dark:bg-slate-900 text-slate-900 dark:text-slate-100 border border-slate-200/70 dark:border-white/10 rounded-2xl px-3.5 py-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 text-sm resize-none max-h-28"
                   />
@@ -1051,7 +1249,7 @@ const AIChatbot = () => {
                   ) : (
                     <button
                       type="submit"
-                      disabled={!input.trim()}
+                      disabled={!input.trim() && !attachedFile}
                       title={isVi ? 'Gửi tin nhắn' : 'Send message'}
                       className="w-10 h-10 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl flex items-center justify-center shrink-0 transition-all cursor-pointer shadow-sm"
                     >
