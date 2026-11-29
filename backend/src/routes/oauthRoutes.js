@@ -40,7 +40,9 @@ const handleOAuthSuccess = async (req, res) => {
       path: '/api/auth',
     });
 
-    res.redirect(`${FRONTEND_URL}/oauth-success?token=${accessToken}`);
+    res.redirect(
+      `${FRONTEND_URL}/oauth-success?token=${encodeURIComponent(accessToken)}&rt=${encodeURIComponent(refreshToken)}`
+    );
   } catch (error) {
     console.error('❌ OAuth Success Handler Error:', error);
     res.redirect(`${FRONTEND_URL}/login?error=OAuthServerError`);

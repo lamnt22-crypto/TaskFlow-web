@@ -64,7 +64,9 @@ export const GamificationProvider = ({ children }) => {
         setStreaks(response.data.data.streaks);
       }
     } catch (error) {
-      console.error('Failed to fetch streaks', error);
+      if (error?.code !== 'ERR_CANCELED' && error?.response?.status !== 401) {
+        console.error('Failed to fetch streaks', error);
+      }
     }
   }, []);
 

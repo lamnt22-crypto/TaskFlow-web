@@ -62,6 +62,7 @@ const login = async (req, res, next) => {
       message: 'Login successful',
       data: result.user,
       accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
     });
   } catch (error) {
     next(error);
@@ -70,7 +71,10 @@ const login = async (req, res, next) => {
 
 const refreshToken = async (req, res, next) => {
   try {
-    const rawRefreshToken = req.cookies.refreshToken;
+    const rawRefreshToken =
+      req.cookies?.refreshToken ||
+      req.body?.refreshToken ||
+      req.headers['x-refresh-token'];
 
     if (!rawRefreshToken) {
       return res.status(401).json({ success: false, message: 'Refresh token is required' });
@@ -90,7 +94,10 @@ const refreshToken = async (req, res, next) => {
 
 const logout = async (req, res, next) => {
   try {
-    const rawRefreshToken = req.cookies.refreshToken;
+    const rawRefreshToken =
+      req.cookies?.refreshToken ||
+      req.body?.refreshToken ||
+      req.headers['x-refresh-token'];
     await authService.logoutUser(rawRefreshToken);
 
     const isProd = process.env.NODE_ENV === 'production';
@@ -163,6 +170,7 @@ const firebaseLogin = async (req, res, next) => {
       success: true,
       message: 'Firebase login successful',
       accessToken,
+      refreshToken: rawRefresh,
       data: {
         userId,
         username: user.username,

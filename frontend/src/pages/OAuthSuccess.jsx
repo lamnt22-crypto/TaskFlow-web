@@ -13,13 +13,14 @@ const OAuthSuccess = () => {
     const handleOAuthLogin = async () => {
       const params = new URLSearchParams(location.search);
       const token = params.get('token');
+      const rt = params.get('rt');
 
       if (!token) {
         navigate('/login?error=OAuthMissingToken', { replace: true });
         return;
       }
 
-      const res = await loginWithToken(token);
+      const res = await loginWithToken(token, rt);
       if (cancelled) return;
 
       if (res?.success) {

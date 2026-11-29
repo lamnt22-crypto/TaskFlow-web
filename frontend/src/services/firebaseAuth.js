@@ -1,6 +1,6 @@
 import { signInWithPopup } from 'firebase/auth';
 import { auth, googleProvider, githubProvider } from '../config/firebase';
-import api, { setAuthToken } from './api';
+import api, { setAuthToken, setRefreshToken } from './api';
 
 /**
  * Sign in using Firebase Google Popup and sync session with backend
@@ -18,9 +18,10 @@ export const loginWithFirebaseGoogle = async () => {
       provider: 'google'
     });
 
-    const { accessToken, data: userData } = response.data;
+    const { accessToken, refreshToken, data: userData } = response.data;
     if (accessToken) {
       setAuthToken(accessToken);
+      if (refreshToken) setRefreshToken(refreshToken);
       localStorage.setItem('accessToken', accessToken);
       localStorage.setItem('user', JSON.stringify(userData));
     }
@@ -51,9 +52,10 @@ export const loginWithFirebaseGithub = async () => {
       provider: 'github'
     });
 
-    const { accessToken, data: userData } = response.data;
+    const { accessToken, refreshToken, data: userData } = response.data;
     if (accessToken) {
       setAuthToken(accessToken);
+      if (refreshToken) setRefreshToken(refreshToken);
       localStorage.setItem('accessToken', accessToken);
       localStorage.setItem('user', JSON.stringify(userData));
     }

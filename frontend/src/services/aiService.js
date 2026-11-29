@@ -1,4 +1,8 @@
-import api, { getAuthToken, setAuthToken } from './api';
+import api, {
+  getAuthToken,
+  isTokenExpired,
+  ensureFreshAccessToken,
+} from './api';
 
 export const breakdownTask = async (taskId, taskTitle, taskDescription) => {
   const response = await api.post('/ai/breakdown', { taskId, taskTitle, taskDescription });
@@ -94,15 +98,15 @@ export const streamChatMessage = async ({
   };
 
   let token = getAuthToken();
+  if (token && isTokenExpired(token, 30000)) {
+    token = await ensureFreshAccessToken();
+  }
   let response = await openStream(token);
 
   if (response.status === 401) {
     try {
-      const refreshRes = await api.post('/auth/refresh-token');
-      token = refreshRes.data?.accessToken;
+      token = await ensureFreshAccessToken();
       if (token) {
-        setAuthToken(token);
-        localStorage.setItem('accessToken', token);
         response = await openStream(token);
       }
     } catch (_) {

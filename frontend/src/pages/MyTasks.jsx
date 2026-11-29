@@ -206,6 +206,9 @@ const MyTasks = () => {
         setTasks(data.data || []);
       }
     } catch (err) {
+      if (err?.code === "ERR_CANCELED" || err?.response?.status === 401) {
+        return;
+      }
       setError(
         err.response?.data?.message || err.message || t("tasks.failedFetch"),
       );

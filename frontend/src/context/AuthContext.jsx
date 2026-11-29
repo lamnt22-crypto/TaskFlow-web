@@ -1,5 +1,13 @@
 import React, { createContext, useState, useEffect, useCallback } from 'react';
-import api, { setAuthToken, setAuthExpiredHandler } from '../services/api';
+import api, {
+  setAuthToken,
+  setRefreshToken,
+  getRefreshToken,
+  setAuthExpiredHandler,
+  setTokenRefreshedHandler,
+  isTokenExpired,
+  ensureFreshAccessToken,
+} from '../services/api';
 
 export const AuthContext = createContext();
 
@@ -14,6 +22,10 @@ export const AuthProvider = ({ children }) => {
     return savedToken;
   });
   const [loading, setLoading] = useState(false);
+  const [initializing, setInitializing] = useState(() => {
+    const savedToken = localStorage.getItem('accessToken');
+    return Boolean(savedToken && isTokenExpired(savedToken, 10000));
+  });
 
   const isAuthenticated = !!accessToken;
 
@@ -27,29 +39,57 @@ export const AuthProvider = ({ children }) => {
   }, [user]);
 
   useEffect(() => {
-    // Register the callback so api.js can notify us when the refresh token expires
     setAuthExpiredHandler(() => {
       setUser(null);
       setAccessToken(null);
       setAuthToken(null);
+      setRefreshToken(null);
       localStorage.removeItem('user');
       localStorage.removeItem('accessToken');
     });
 
-    // Cleanup on unmount
+    setTokenRefreshedHandler((freshToken) => {
+      setAccessToken(freshToken);
+    });
+
     return () => {
       setAuthExpiredHandler(null);
+      setTokenRefreshedHandler(null);
     };
   }, []);
+
+  // Proactively refresh expired accessToken on initial mount BEFORE protected routes fire API requests
+  useEffect(() => {
+    if (!initializing) return;
+    let active = true;
+
+    ensureFreshAccessToken()
+      .then((freshToken) => {
+        if (active && freshToken) {
+          setAccessToken(freshToken);
+        }
+      })
+      .catch(() => {
+        // clearClientAuth already ran inside ensureFreshAccessToken
+      })
+      .finally(() => {
+        if (active) setInitializing(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [initializing]);
 
   const login = async (credentials) => {
     setLoading(true);
     try {
       const response = await api.post('/auth/login', credentials);
-      const { data: userData, accessToken: token } = response.data;
+      const { data: userData, accessToken: token, refreshToken: rt } = response.data;
       setUser(userData);
       setAccessToken(token);
-      setAuthToken(token); // Update the Axios token source
+      setAuthToken(token);
+      if (rt) setRefreshToken(rt);
       localStorage.setItem('user', JSON.stringify(userData));
       localStorage.setItem('accessToken', token);
       return { success: true };
@@ -63,10 +103,11 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
-  const loginWithToken = useCallback(async (token) => {
+  const loginWithToken = useCallback(async (token, rt = null) => {
     setLoading(true);
     try {
-      setAuthToken(token); // Set for API calls
+      setAuthToken(token);
+      if (rt) setRefreshToken(rt);
       const response = await api.get('/auth/me');
       const userData = response.data.data;
       setUser(userData);
@@ -78,6 +119,7 @@ export const AuthProvider = ({ children }) => {
       console.error('OAuth token login failed:', error);
       setAuthToken(null);
       setAccessToken(null);
+      setRefreshToken(null);
       setUser(null);
       localStorage.removeItem('user');
       localStorage.removeItem('accessToken');
@@ -104,9 +146,12 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = () => {
+    const rt = getRefreshToken();
+    api.post('/auth/logout', rt ? { refreshToken: rt } : {}).catch(() => {});
     setUser(null);
     setAccessToken(null);
-    setAuthToken(null); // Clear the Axios token source
+    setAuthToken(null);
+    setRefreshToken(null);
     localStorage.removeItem('user');
     localStorage.removeItem('accessToken');
   };
@@ -155,6 +200,7 @@ export const AuthProvider = ({ children }) => {
         accessToken,
         isAuthenticated,
         loading,
+        initializing,
         login,
         loginWithToken,
         loginGoogleFirebase,
