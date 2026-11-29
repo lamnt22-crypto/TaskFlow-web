@@ -129,6 +129,22 @@ const MyTasks = () => {
   const [isAIFilePlannerModalOpen, setIsAIFilePlannerModalOpen] =
     useState(false);
 
+  const hasActiveFilters = Boolean(
+    searchInput.trim() ||
+      searchQuery.trim() ||
+      statusFilter !== "ALL" ||
+      priorityFilter !== "ALL" ||
+      categoryFilter !== "ALL",
+  );
+
+  const resetFilters = () => {
+    setSearchInput("");
+    setSearchQuery("");
+    setStatusFilter("ALL");
+    setPriorityFilter("ALL");
+    setCategoryFilter("ALL");
+  };
+
   // Load Categories on mount
   useEffect(() => {
     const fetchCategories = async () => {
@@ -1360,7 +1376,7 @@ const MyTasks = () => {
             </div>
 
             {/* Active Filter Reset Strip */}
-            {(searchInput || statusFilter !== "ALL" || priorityFilter !== "ALL" || categoryFilter !== "ALL") && (
+            {hasActiveFilters && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                 <span className="text-slate-500 dark:text-slate-400 font-medium">
                   {isVi
@@ -1369,12 +1385,7 @@ const MyTasks = () => {
                 </span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setSearchInput("");
-                    setStatusFilter("ALL");
-                    setPriorityFilter("ALL");
-                    setCategoryFilter("ALL");
-                  }}
+                  onClick={resetFilters}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-300 border border-rose-200/70 dark:border-rose-500/30 font-semibold hover:bg-rose-100 dark:hover:bg-rose-500/25 transition-colors"
                 >
                   <span>✕</span>
@@ -1614,21 +1625,22 @@ const MyTasks = () => {
               </div>
             )
           ) : (
-            /* ══════════ Premium Empty State ══════════ */
+            /* ══════════ Premium Context-Aware Empty State (Mobile / Tablet / Desktop) ══════════ */
             <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
+              initial={{ opacity: 0, scale: 0.96 }}
               animate={{ opacity: 1, scale: 1 }}
-              className="flex flex-col items-center justify-center flex-1 py-20 glass-card rounded-3xl mt-8"
+              transition={{ duration: 0.25 }}
+              className="flex flex-col items-center justify-center text-center w-full glass-card rounded-2xl sm:rounded-3xl mt-4 sm:mt-6 px-5 py-10 sm:px-8 sm:py-14 lg:px-12 lg:py-16"
             >
-              <div className="relative w-48 h-48 mb-8">
+              <div className="relative w-28 h-28 sm:w-36 sm:h-36 lg:w-44 lg:h-44 mb-5 sm:mb-6 flex items-center justify-center shrink-0">
                 {/* Animated gradient ring */}
-                <div className="absolute inset-0 rounded-full bg-gradient-to-r from-indigo-400 via-purple-400 to-cyan-400 animate-aurora opacity-30 blur-xl" />
+                <div className="absolute inset-1 rounded-full bg-gradient-to-r from-indigo-400 via-purple-400 to-cyan-400 animate-aurora opacity-30 blur-xl" />
                 <div className="relative w-full h-full flex items-center justify-center">
                   <svg
                     viewBox="0 0 200 200"
                     fill="none"
                     xmlns="http://www.w3.org/2000/svg"
-                    className="w-36 h-36 drop-shadow-xl"
+                    className="w-24 h-24 sm:w-32 sm:h-32 lg:w-36 lg:h-36 drop-shadow-xl"
                   >
                     <rect
                       x="30"
@@ -1637,7 +1649,7 @@ const MyTasks = () => {
                       height="140"
                       rx="30"
                       fill="url(#emptyGrad1)"
-                      fillOpacity="0.9"
+                      fillOpacity="0.92"
                     />
                     <path
                       d="M70 70H130M70 100H130M70 130H100"
@@ -1687,22 +1699,63 @@ const MyTasks = () => {
                   </svg>
                 </div>
               </div>
-              <h3 className="text-2xl font-black text-slate-800 dark:text-white mb-2">
-                {t("tasks.noTasksFilter")}
+
+              <h3 className="text-center text-xl sm:text-2xl lg:text-[26px] font-black tracking-tight text-slate-800 dark:text-white leading-snug max-w-md mx-auto mb-2.5">
+                {hasActiveFilters ? t("tasks.noTasksFilter") : t("tasks.emptyTitle")}
               </h3>
-              <p className="text-slate-500 dark:text-slate-400 font-medium mb-8 text-center max-w-sm px-4">
-                {isVi
-                  ? "Hãy tận hưởng thời gian rảnh, hoặc tạo một nhiệm vụ mới để bắt đầu hành trình năng suất."
-                  : "Enjoy the free time, or create a new task to get things moving."}
+              <p className="text-center text-sm sm:text-base text-slate-500 dark:text-slate-400 font-medium leading-relaxed max-w-md mx-auto mb-6 sm:mb-8">
+                {hasActiveFilters ? t("tasks.noTasksFilterDesc") : t("tasks.emptyDesc")}
               </p>
-              <motion.button
-                whileHover={{ y: -3, scale: 1.05 }}
-                whileTap={{ scale: 0.95 }}
-                onClick={handleOpenCreate}
-                className="px-8 py-3.5 bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 text-white font-bold rounded-2xl shadow-xl shadow-indigo-500/30 transition-all text-sm"
-              >
-                + {t("tasks.create")}
-              </motion.button>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-3 w-full max-w-xs sm:max-w-md mx-auto">
+                {hasActiveFilters ? (
+                  <>
+                    <motion.button
+                      type="button"
+                      whileHover={{ y: -2, scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      onClick={resetFilters}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 text-white font-bold rounded-2xl shadow-lg shadow-indigo-500/25 transition-all text-sm cursor-pointer"
+                    >
+                      <span>↺</span>
+                      <span>{t("tasks.clearFilters")}</span>
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileHover={{ y: -2, scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      onClick={handleOpenCreate}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 bg-white dark:bg-slate-800/90 text-slate-700 dark:text-slate-100 border border-slate-200 dark:border-slate-700 font-bold rounded-2xl shadow-sm hover:border-indigo-300 dark:hover:border-indigo-500/50 transition-all text-sm cursor-pointer"
+                    >
+                      <span>+</span>
+                      <span>{t("tasks.create")}</span>
+                    </motion.button>
+                  </>
+                ) : (
+                  <>
+                    <motion.button
+                      type="button"
+                      whileHover={{ y: -2, scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      onClick={handleOpenCreate}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-7 py-3.5 bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-700 text-white font-bold rounded-2xl shadow-xl shadow-indigo-500/30 transition-all text-sm cursor-pointer"
+                    >
+                      <span>+</span>
+                      <span>{t("tasks.create")}</span>
+                    </motion.button>
+                    <motion.button
+                      type="button"
+                      whileHover={{ y: -2, scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      onClick={() => setIsAIPlannerModalOpen(true)}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3.5 bg-white dark:bg-slate-800/90 text-indigo-600 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-500/30 font-bold rounded-2xl shadow-sm hover:bg-indigo-50/70 dark:hover:bg-indigo-950/40 transition-all text-sm cursor-pointer"
+                    >
+                      <span>✨</span>
+                      <span>{isVi ? "Lập kế hoạch AI" : "AI Plan"}</span>
+                    </motion.button>
+                  </>
+                )}
+              </div>
             </motion.div>
           )}
         </div>
