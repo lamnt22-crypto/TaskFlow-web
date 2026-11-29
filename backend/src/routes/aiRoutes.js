@@ -33,6 +33,7 @@ const handleOptionalFileUpload = (req, res, next) => {
 // Protect all AI routes
 router.use(authMiddleware);
 
+router.get('/pool-status', aiController.getPoolStatus);
 router.post('/breakdown', aiController.breakdownTask);
 router.get('/prioritize', aiController.prioritizeTasks);
 

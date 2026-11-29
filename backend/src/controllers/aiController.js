@@ -1,70 +1,19 @@
-const { GoogleGenAI } = require('@google/genai');
 const { query, withTransaction } = require('../config/database');
 const {
   DocumentValidationError,
   parseUploadedDocument,
-  buildGeminiContents,
   buildCompactBrief,
 } = require('../services/documentParser');
+const {
+  generateAIResponse,
+  streamAIResponse,
+  getPoolStatus,
+} = require('../services/aiRouter');
+const { selectRelevantDocumentExcerpt } = require('../services/voyageRag');
 
-const apiKey = process.env.GEMINI_API_KEY ? process.env.GEMINI_API_KEY.trim() : 'dummy-key';
-const ai = new GoogleGenAI({ apiKey });
-
-const PREFERRED_MODELS = Array.from(
-  new Set(
-    [
-      process.env.GEMINI_MODEL ? process.env.GEMINI_MODEL.trim() : null,
-      'gemini-3.6-flash',
-      'gemini-3.8-flash',
-    ].filter(Boolean),
-  ),
-);
-
-const FAST_CHAT_CONFIG = {
-  thinkingConfig: { thinkingLevel: 'LOW' },
+exports.getPoolStatus = (req, res) => {
+  res.status(200).json(getPoolStatus());
 };
-
-/**
- * Try preferred Gemini models in order if a model returns 404/503/unavailable error.
- */
-async function withModelFallback(fn) {
-  let lastErr = null;
-  for (const model of PREFERRED_MODELS) {
-    try {
-      return await fn(model);
-    } catch (err) {
-      lastErr = err;
-      const msg = String(err?.message || '').toLowerCase();
-      const isRetryableModelIssue =
-        msg.includes('404') ||
-        msg.includes('503') ||
-        msg.includes('not found') ||
-        msg.includes('not supported') ||
-        msg.includes('high demand') ||
-        msg.includes('unavailable');
-      if (!isRetryableModelIssue) {
-        throw err;
-      }
-      console.warn(`⚠️ Model "${model}" unavailable (${err?.message?.slice(0, 80)}), trying next candidate...`);
-    }
-  }
-  throw lastErr;
-}
-
-/**
- * Call Gemini with low-latency thinkingLevel config, safely falling back if an alternate model rejects thinkingConfig.
- */
-async function withFastChatFallback(fn) {
-  try {
-    return await withModelFallback((model) => fn(model, FAST_CHAT_CONFIG));
-  } catch (err) {
-    const msg = String(err?.message || '').toLowerCase();
-    if (msg.includes('thinking') || msg.includes('invalid_argument') || msg.includes('400')) {
-      return await withModelFallback((model) => fn(model, undefined));
-    }
-    throw err;
-  }
-}
 
 /**
  * Build a concise session title from the user's first message.
@@ -242,9 +191,10 @@ The file is attached directly as a multimodal part in this request. Carefully in
         parsedDoc.extractedText ? `\nPartial OCR/Text Note:\n${parsedDoc.extractedText}\n` : ''
       }`;
     } else {
+      const relevantText = await selectRelevantDocumentExcerpt(parsedDoc, message);
       documentContext = `CURRENTLY ATTACHED DOCUMENT: "${parsedDoc.fileName}" (${parsedDoc.kind})
 """
-${parsedDoc.extractedText}
+${relevantText}
 """\n`;
     }
   } else if (attachmentsResult.rows.length > 0) {
@@ -326,7 +276,7 @@ ${documentContext}
 ${conversationContext}
 Current User Message: "${message}"`;
 
-  return buildGeminiContents(prompt, parsedDoc);
+  return prompt;
 }
 
 /**
@@ -576,7 +526,7 @@ async function prepareCopilotRequest(req) {
     sessionTitleSeed,
   );
 
-  const contents = await buildCopilotContext(userId, sessionId, effectiveMessage, parsedDoc);
+  const prompt = await buildCopilotContext(userId, sessionId, effectiveMessage, parsedDoc);
 
   return {
     userId,
@@ -585,7 +535,7 @@ async function prepareCopilotRequest(req) {
     effectiveMessage,
     parsedDoc,
     attachmentMeta,
-    contents,
+    prompt,
   };
 }
 
@@ -599,22 +549,20 @@ exports.chat = async (req, res) => {
       effectiveMessage,
       parsedDoc,
       attachmentMeta,
-      contents,
+      prompt,
     } = await prepareCopilotRequest(req);
 
     let rawText = '';
+    let aiMeta = null;
     try {
-      const result = await withFastChatFallback((model, config) =>
-        ai.models.generateContent({ model, contents, ...(config ? { config } : {}) }),
-      );
+      const result = await generateAIResponse({ prompt, parsedDoc, fastMode: true });
       rawText = result.text || '';
+      aiMeta = { provider: result.provider, model: result.model };
     } catch (aiError) {
       console.error('AI Chat Error:', aiError);
-      const errMsg =
-        aiError.message && aiError.message.includes('API key')
-          ? 'Lỗi: GEMINI_API_KEY không hợp lệ hoặc đã hết hạn. Vui lòng kiểm tra cấu hình!'
-          : 'Không thể kết nối AI lúc này. Vui lòng thử lại sau.';
-      return res.status(500).json({ message: errMsg });
+      return res.status(500).json({
+        message: aiError.message || 'Không thể kết nối AI lúc này. Vui lòng thử lại sau.',
+      });
     }
 
     const { cleanReply, suggestions } = extractReplyAndSuggestions(rawText, effectiveMessage);
@@ -635,6 +583,8 @@ exports.chat = async (req, res) => {
       sessionId,
       sessionTitle,
       attachmentMeta,
+      provider: aiMeta?.provider || null,
+      model: aiMeta?.model || null,
       latencyMs: Date.now() - startedAt,
     });
   } catch (error) {
@@ -656,7 +606,7 @@ exports.chatStream = async (req, res) => {
       effectiveMessage,
       parsedDoc,
       attachmentMeta,
-      contents,
+      prompt,
     } = await prepareCopilotRequest(req);
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -674,16 +624,13 @@ exports.chatStream = async (req, res) => {
     let fullRaw = '';
     let emittedLength = 0;
     let foundSuggestionMarker = false;
+    let activeProvider = null;
     const MARKER = '<<SUGGESTIONS>>';
     const HOLDBACK = MARKER.length + 4;
 
     try {
-      const stream = await withFastChatFallback((model, config) =>
-        ai.models.generateContentStream({ model, contents, ...(config ? { config } : {}) }),
-      );
-
-      for await (const chunk of stream) {
-        const piece = chunk?.text || '';
+      for await (const { text: piece, meta } of streamAIResponse({ prompt, parsedDoc, fastMode: true })) {
+        if (meta?.provider) activeProvider = meta.provider;
         if (!piece) continue;
         fullRaw += piece;
 
@@ -714,7 +661,7 @@ exports.chatStream = async (req, res) => {
     } catch (aiError) {
       console.error('AI Chat Stream Error:', aiError);
       sendEvent('error', {
-        message: 'Không thể nhận phản hồi từ AI lúc này. Vui lòng thử lại.',
+        message: aiError.message || 'Không thể nhận phản hồi từ AI lúc này. Vui lòng thử lại.',
       });
       return res.end();
     }
@@ -737,6 +684,7 @@ exports.chatStream = async (req, res) => {
       sessionId,
       sessionTitle,
       attachmentMeta,
+      provider: activeProvider,
       latencyMs: Date.now() - startedAt,
     });
     res.end();
@@ -780,9 +728,7 @@ Each object should have exactly two keys: "title" (string, max 200 chars) and "e
 
     let subtasks = [];
     try {
-      const result = await withModelFallback((model) =>
-        ai.models.generateContent({ model, contents: prompt }),
-      );
+      const result = await generateAIResponse({ prompt });
       const cleanedText = (result.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
       subtasks = JSON.parse(cleanedText);
     } catch (aiError) {
@@ -837,9 +783,7 @@ Your tone should be encouraging, professional, and friendly. Start directly with
 
     let recommendation = '';
     try {
-      const result = await withModelFallback((model) =>
-        ai.models.generateContent({ model, contents: prompt }),
-      );
+      const result = await generateAIResponse({ prompt, fastMode: true });
       recommendation = (result.text || '').trim();
     } catch (aiError) {
       console.error('AI Generation Error:', aiError);
@@ -885,9 +829,7 @@ Write the summary in Vietnamese. Keep it concise, professional, and focus only o
 
     let summary = '';
     try {
-      const result = await withModelFallback((model) =>
-        ai.models.generateContent({ model, contents: prompt }),
-      );
+      const result = await generateAIResponse({ prompt, fastMode: true });
       summary = (result.text || '').trim();
     } catch (aiError) {
       console.error('AI Generation Error:', aiError);
@@ -927,9 +869,7 @@ Respond ONLY in valid JSON format. It must be an array of objects. Do not wrap w
 
     let plan = [];
     try {
-      const result = await withModelFallback((model) =>
-        ai.models.generateContent({ model, contents: prompt }),
-      );
+      const result = await generateAIResponse({ prompt });
       let cleanedText = (result.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
       const startIdx = cleanedText.indexOf('[');
       const endIdx = cleanedText.lastIndexOf(']');
@@ -971,9 +911,16 @@ exports.generatePlanFromFile = async (req, res) => {
       return res.status(500).json({ message: 'Không thể đọc nội dung từ tệp này.' });
     }
 
+    const docText = parsedDoc.inlinePart
+      ? ''
+      : await selectRelevantDocumentExcerpt(
+          parsedDoc,
+          goal || 'lập kế hoạch chi tiết và phân tích tài liệu',
+        );
+
     const docSection = parsedDoc.inlinePart
       ? `Attached ${parsedDoc.kind === 'image' ? 'Image' : 'Scanned PDF'} File: "${parsedDoc.fileName}" (inspect every visible detail in the attached file).`
-      : `Document Content (extracted from "${parsedDoc.fileName}", type=${parsedDoc.kind}):\n"""\n${parsedDoc.extractedText}\n"""`;
+      : `Document Content (extracted from "${parsedDoc.fileName}", type=${parsedDoc.kind}):\n"""\n${docText}\n"""`;
 
     const prompt = `You are an expert project manager and planner.
 The user has provided a document/image containing context for a plan they want to create.
@@ -994,13 +941,9 @@ For each task, provide:
 
 Respond ONLY in valid JSON format. It must be an array of objects. Do not wrap with \`\`\`json or any markdown formatting.`;
 
-    const contents = buildGeminiContents(prompt, parsedDoc);
-
     let plan = [];
     try {
-      const result = await withModelFallback((model) =>
-        ai.models.generateContent({ model, contents }),
-      );
+      const result = await generateAIResponse({ prompt, parsedDoc });
       let cleanedText = (result.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
       const startIdx = cleanedText.indexOf('[');
       const endIdx = cleanedText.lastIndexOf(']');
@@ -1034,9 +977,7 @@ Respond ONLY with a valid JSON object (no markdown) containing:
 - priority (string, exactly one of: 'LOW', 'MEDIUM', 'HIGH', 'URGENT'. Default is 'MEDIUM' if not specified)
 - dueDate (string in ISO 8601 format like "2026-09-18T15:00:00Z" or null if not mentioned. Today is ${new Date().toISOString()})`;
 
-    const result = await withModelFallback((model) =>
-      ai.models.generateContent({ model, contents: prompt }),
-    );
+    const result = await generateAIResponse({ prompt, fastMode: true });
 
     const responseText = result.text || '';
     let cleanedText = responseText.replace(/```json/gi, '').replace(/```/g, '').trim();

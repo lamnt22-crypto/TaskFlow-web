@@ -4,6 +4,7 @@ const xlsx = require('xlsx');
 const { createUserContent, createPartFromBase64 } = require('@google/genai');
 
 const MAX_EXTRACTED_CHARS = 22000;
+const MAX_RAG_SOURCE_CHARS = 60000;
 
 const IMAGE_MIME_BY_EXT = {
   png: 'image/png',
@@ -58,10 +59,10 @@ function smartTrimDocumentText(rawText, maxChars = MAX_EXTRACTED_CHARS) {
 /**
  * Extract compact table text across ALL sheets in an Excel/CSV workbook.
  */
-function parseSpreadsheetBuffer(buffer) {
+function parseSpreadsheetBuffer(buffer, maxChars = MAX_RAG_SOURCE_CHARS) {
   const workbook = xlsx.read(buffer, { type: 'buffer' });
   const sheetBlocks = [];
-  let remainingBudget = MAX_EXTRACTED_CHARS;
+  let remainingBudget = maxChars;
 
   for (const sheetName of workbook.SheetNames || []) {
     if (remainingBudget <= 200) break;
@@ -143,12 +144,14 @@ async function parseUploadedDocument(file) {
 
     const meaningfulChars = pdfText.replace(/\s+/g, '').length;
     if (meaningfulChars >= 80) {
+      const normalizedFull = smartTrimDocumentText(pdfText, MAX_RAG_SOURCE_CHARS);
       return {
         kind: 'pdf_text',
         fileName,
         mimeType: 'application/pdf',
         fileSize,
         extractedText: smartTrimDocumentText(pdfText),
+        fullText: normalizedFull.length > MAX_EXTRACTED_CHARS ? normalizedFull : null,
         inlinePart: null,
       };
     }
@@ -178,16 +181,19 @@ async function parseUploadedDocument(file) {
     ext === 'docx'
   ) {
     const result = await mammoth.extractRawText({ buffer: file.buffer });
-    const extracted = smartTrimDocumentText(result?.value || '');
+    const rawWord = String(result?.value || '');
+    const extracted = smartTrimDocumentText(rawWord);
     if (!extracted) {
       throw new DocumentValidationError('Không đọc được nội dung chữ trong tệp Word này (tệp có thể rỗng hoặc chỉ chứa ảnh).', 400);
     }
+    const normalizedFull = smartTrimDocumentText(rawWord, MAX_RAG_SOURCE_CHARS);
     return {
       kind: 'word',
       fileName,
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
       fileSize,
       extractedText: extracted,
+      fullText: normalizedFull.length > MAX_EXTRACTED_CHARS ? normalizedFull : null,
       inlinePart: null,
     };
   }
@@ -209,22 +215,26 @@ async function parseUploadedDocument(file) {
       mimeType: mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       fileSize,
       extractedText: smartTrimDocumentText(sheetText),
+      fullText: sheetText.length > MAX_EXTRACTED_CHARS ? sheetText : null,
       inlinePart: null,
     };
   }
 
   // 5. Plain Text / Markdown (.txt, .md)
   if (mimeType.startsWith('text/') || ['txt', 'md'].includes(ext)) {
-    const plain = smartTrimDocumentText(file.buffer.toString('utf8'));
+    const rawPlain = file.buffer.toString('utf8');
+    const plain = smartTrimDocumentText(rawPlain);
     if (!plain) {
       throw new DocumentValidationError('Tệp văn bản đang trống.', 400);
     }
+    const normalizedFull = smartTrimDocumentText(rawPlain, MAX_RAG_SOURCE_CHARS);
     return {
       kind: 'text',
       fileName,
       mimeType: mimeType || 'text/plain',
       fileSize,
       extractedText: plain,
+      fullText: normalizedFull.length > MAX_EXTRACTED_CHARS ? normalizedFull : null,
       inlinePart: null,
     };
   }
