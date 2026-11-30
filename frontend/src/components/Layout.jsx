@@ -145,7 +145,7 @@ const Layout = ({ children }) => {
     });
 
     return notifs;
-  }, [cachedTasksRes]);
+  }, [cachedTasks]);
 
   const handleNotificationClick = (taskId) => {
     setShowNotifications(false);
