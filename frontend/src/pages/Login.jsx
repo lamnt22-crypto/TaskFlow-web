@@ -35,13 +35,23 @@ const Login = () => {
     }
   }, [location.search]);
 
+  const getApiBase = () => {
+    if (import.meta.env.VITE_API_BASE_URL) {
+      return import.meta.env.VITE_API_BASE_URL.replace(/\/+$/, '');
+    }
+    if (typeof window !== 'undefined' && window.location.hostname.includes('vercel.app')) {
+      return 'https://taskflow-backend-ct0e.onrender.com/api';
+    }
+    return 'http://localhost:5000/api';
+  };
+
   const handleGoogleSignIn = () => {
-    const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api";
+    const apiBase = getApiBase();
     window.location.href = `${apiBase}/oauth/google`;
   };
 
   const handleGithubSignIn = () => {
-    const apiBase = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000/api";
+    const apiBase = getApiBase();
     window.location.href = `${apiBase}/oauth/github`;
   };
 

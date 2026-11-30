@@ -56,8 +56,18 @@ export const isTokenExpired = (token, bufferMs = 30000) => {
   }
 };
 
+const resolveApiBaseUrl = () => {
+  if (import.meta.env.VITE_API_BASE_URL) {
+    return import.meta.env.VITE_API_BASE_URL.replace(/\/+$/, '');
+  }
+  if (typeof window !== 'undefined' && window.location.hostname.includes('vercel.app')) {
+    return 'https://taskflow-backend-ct0e.onrender.com/api';
+  }
+  return 'http://localhost:5000/api';
+};
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL,
+  baseURL: resolveApiBaseUrl(),
   withCredentials: true,
   timeout: 15000, // 15s timeout to prevent hanging connections on slow mobile networks
   headers: {
