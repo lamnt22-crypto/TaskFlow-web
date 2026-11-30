@@ -16,9 +16,10 @@ const poolConfig = connectionString
   ? {
       connectionString,
       ssl: useSsl ? { rejectUnauthorized: false } : false,
-      max: 10,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: parseInt(process.env.DB_CONNECTION_TIMEOUT, 10) || 15000,
+      max: parseInt(process.env.DB_POOL_MAX, 10) || 20,
+      idleTimeoutMillis: 20000,
+      connectionTimeoutMillis: parseInt(process.env.DB_CONNECTION_TIMEOUT, 10) || 10000,
+      statement_timeout: 25000,
     }
   : {
       host: process.env.PGHOST || process.env.DB_SERVER || 'localhost',
@@ -27,9 +28,10 @@ const poolConfig = connectionString
       password: process.env.PGPASSWORD || process.env.DB_PASSWORD || '',
       database: process.env.PGDATABASE || process.env.DB_NAME || 'taskflow_db',
       ssl: useSsl ? { rejectUnauthorized: false } : false,
-      max: 10,
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: parseInt(process.env.DB_CONNECTION_TIMEOUT, 10) || 15000,
+      max: parseInt(process.env.DB_POOL_MAX, 10) || 20,
+      idleTimeoutMillis: 20000,
+      connectionTimeoutMillis: parseInt(process.env.DB_CONNECTION_TIMEOUT, 10) || 10000,
+      statement_timeout: 25000,
     };
 
 const pool = new Pool(poolConfig);
@@ -140,15 +142,29 @@ const SCHEMA_SQL = `
     CONSTRAINT uq_dailyactivity_userdate UNIQUE (user_id, activity_date)
   );
 
+  CREATE TABLE IF NOT EXISTS user_preferences (
+    user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    kanban_column_order JSONB NULL,
+    default_task_view VARCHAR(20) NOT NULL DEFAULT 'list',
+    default_sort VARCHAR(50) NOT NULL DEFAULT 'dueDateAsc',
+    sidebar_collapsed BOOLEAN NOT NULL DEFAULT FALSE,
+    my_tasks_filters JSONB NULL,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  );
+
   CREATE INDEX IF NOT EXISTS ix_tasks_user_id ON tasks(user_id);
   CREATE INDEX IF NOT EXISTS ix_tasks_category_id ON tasks(category_id);
   CREATE INDEX IF NOT EXISTS ix_tasks_status ON tasks(status);
   CREATE INDEX IF NOT EXISTS ix_tasks_priority ON tasks(priority);
   CREATE INDEX IF NOT EXISTS ix_tasks_due_date ON tasks(due_date);
+  CREATE INDEX IF NOT EXISTS ix_tasks_user_status ON tasks(user_id, status);
+  CREATE INDEX IF NOT EXISTS ix_tasks_user_priority ON tasks(user_id, priority);
+  CREATE INDEX IF NOT EXISTS ix_tasks_user_duedate ON tasks(user_id, due_date ASC NULLS LAST);
   CREATE INDEX IF NOT EXISTS ix_categories_user_id ON categories(user_id);
   CREATE INDEX IF NOT EXISTS ix_refreshtokens_user_id ON refreshtokens(user_id);
   CREATE INDEX IF NOT EXISTS ix_chat_sessions_user_id ON chat_sessions(user_id, updated_at DESC);
   CREATE INDEX IF NOT EXISTS ix_chatmessages_user_session ON chatmessages(user_id, session_id, created_at ASC);
+  CREATE INDEX IF NOT EXISTS ix_chatmessages_session ON chatmessages(session_id, created_at ASC);
   CREATE INDEX IF NOT EXISTS ix_chat_attachments_session ON chat_attachments(user_id, session_id, created_at DESC);
 `;
 

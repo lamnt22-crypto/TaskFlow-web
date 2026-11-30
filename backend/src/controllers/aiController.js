@@ -1,4 +1,5 @@
 const { query, withTransaction } = require('../config/database');
+const { getCached, setCached } = require('../config/cache');
 const {
   DocumentValidationError,
   parseUploadedDocument,
@@ -110,7 +111,11 @@ function extractReplyAndSuggestions(rawText, userMessage = '') {
  * Build prompt + fetch workspace, session attachments, & conversation context in parallel.
  */
 async function buildCopilotContext(userId, sessionId, message, parsedDoc = null) {
-  const [categoriesResult, recentTasksResult, historyResult, attachmentsResult] = await Promise.all([
+  const [userResult, categoriesResult, recentTasksResult, historyResult, attachmentsResult] = await Promise.all([
+    query(
+      'SELECT username, current_streak, highest_streak FROM users WHERE id = $1',
+      [userId],
+    ),
     query('SELECT id, name FROM categories WHERE user_id = $1', [userId]),
     query(
       `
@@ -148,6 +153,31 @@ async function buildCopilotContext(userId, sessionId, message, parsedDoc = null)
       : Promise.resolve({ rows: [] }),
   ]);
 
+  const userProfile = userResult.rows[0] || {};
+  const recentTasks = recentTasksResult.rows;
+  const nowDate = new Date();
+  nowDate.setHours(0, 0, 0, 0);
+  const tomorrowDate = new Date(nowDate);
+  tomorrowDate.setDate(tomorrowDate.getDate() + 1);
+
+  let overdueCount = 0;
+  let dueTodayCount = 0;
+  let pendingCount = 0;
+  recentTasks.forEach((t) => {
+    if (t.status === 'COMPLETED') return;
+    pendingCount += 1;
+    if (!t.due_date) return;
+    const d = new Date(t.due_date);
+    d.setHours(0, 0, 0, 0);
+    if (d < nowDate) overdueCount += 1;
+    else if (d.getTime() === nowDate.getTime()) dueTodayCount += 1;
+  });
+
+  const userProfileContext = `User Profile & Productivity Snapshot:
+- Name: ${userProfile.username || 'User'}
+- Current Streak: ${userProfile.current_streak || 0} days (Highest: ${userProfile.highest_streak || 0} days)
+- Active Tasks: ${pendingCount} pending (${overdueCount} overdue, ${dueTodayCount} due today)\n`;
+
   const categories = categoriesResult.rows;
   let categoriesContext = "User's Available Categories:\n";
   if (categories.length > 0) {
@@ -158,7 +188,6 @@ async function buildCopilotContext(userId, sessionId, message, parsedDoc = null)
     categoriesContext += 'None.\n';
   }
 
-  const recentTasks = recentTasksResult.rows;
   let tasksContext = "User's TaskFlow Tasks Snapshot (real data):\n";
   if (recentTasks.length > 0) {
     recentTasks.forEach((t) => {
@@ -270,6 +299,7 @@ ${
    Keep each suggestion concise (under 65 characters) and in the same language as your response.
 
 Current Date/Time: ${today}
+${userProfileContext}
 ${categoriesContext}
 ${tasksContext}
 ${documentContext}
@@ -760,25 +790,35 @@ Each object should have exactly two keys: "title" (string, max 200 chars) and "e
 exports.prioritizeTasks = async (req, res) => {
   try {
     const userId = req.user.userId || req.user.id;
+    const cacheKey = `ai:prioritize:u:${userId}`;
+    const cached = getCached(cacheKey);
+    if (cached) {
+      return res.status(200).json({ recommendation: cached, fromCache: true });
+    }
 
-    const tasksResult = await query(
-      "SELECT id, title, priority, due_date, status FROM tasks WHERE user_id = $1 AND status != 'COMPLETED'",
-      [userId],
-    );
+    const [tasksResult, userResult] = await Promise.all([
+      query(
+        "SELECT id, title, priority, due_date, status FROM tasks WHERE user_id = $1 AND status != 'COMPLETED'",
+        [userId],
+      ),
+      query('SELECT username, current_streak FROM users WHERE id = $1', [userId]),
+    ]);
 
     const tasks = tasksResult.rows;
+    const userProfile = userResult.rows[0] || {};
 
     if (tasks.length === 0) {
-      return res.status(200).json({
-        recommendation:
-          'Bạn không có công việc nào đang chờ. Thật tuyệt vời! Hãy tận hưởng thời gian nghỉ ngơi nhé.',
-      });
+      const msg =
+        'Bạn không có công việc nào đang chờ. Thật tuyệt vời! Hãy tận hưởng thời gian nghỉ ngơi nhé.';
+      setCached(cacheKey, msg, 90);
+      return res.status(200).json({ recommendation: msg });
     }
 
     const prompt = `You are an empathetic, smart virtual assistant speaking in Vietnamese.
+User Name: ${userProfile.username || 'bạn'} (Current Streak: ${userProfile.current_streak || 0} days).
 The user has the following pending tasks:
-${JSON.stringify(tasks, null, 2)}
-Based on the due dates (dueDate), priorities (LOW/MEDIUM/HIGH/URGENT), and the number of tasks, analyze and recommend ONE specific task they should focus on first today.
+${JSON.stringify(tasks.slice(0, 30), null, 2)}
+Based on the due dates (due_date), priorities (LOW/MEDIUM/HIGH/URGENT), and the user's current streak, analyze and recommend ONE specific task they should focus on first today.
 Your tone should be encouraging, professional, and friendly. Start directly with the recommendation, for example: "Hôm nay bạn nên ưu tiên làm việc [Tên việc] trước nhé, vì...". Do not use markdown formatting. Keep it concise (2-3 sentences max).`;
 
     let recommendation = '';
@@ -788,6 +828,10 @@ Your tone should be encouraging, professional, and friendly. Start directly with
     } catch (aiError) {
       console.error('AI Generation Error:', aiError);
       return res.status(500).json({ message: 'Failed to generate recommendation with AI' });
+    }
+
+    if (recommendation) {
+      setCached(cacheKey, recommendation, 90);
     }
 
     res.status(200).json({ recommendation });

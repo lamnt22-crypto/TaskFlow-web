@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useContext, useRef } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import Layout from "../components/Layout";
 import TaskModal from "../components/TaskModal";
 import DeleteModal from "../components/DeleteModal";
@@ -21,6 +22,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { PomodoroContext } from "../context/PomodoroContext";
 import { useGamification } from "../context/GamificationContext";
+import { AuthContext } from "../context/AuthContext";
 
 /* ═══════════════════════════════════════════
    Inline Decorative SVG Components
@@ -94,18 +96,39 @@ const StatRing = ({ value, max, color, size = 44, strokeWidth = 4 }) => {
 };
 
 const MyTasks = () => {
-  const [tasks, setTasks] = useState([]);
-  const [categories, setCategories] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const { user, preferences, updatePreferences } = useContext(AuthContext);
+  const userId = user?.userId || user?.id || null;
+  const queryClient = useQueryClient();
+
+  const getInitialMyTasksPrefs = () => {
+    try {
+      const raw = userId ? localStorage.getItem(`mytasks_prefs_${userId}`) : null;
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  const initialLocalPrefs = getInitialMyTasksPrefs();
 
   const [searchInput, setSearchInput] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortOrder, setSortOrder] = useState("dueDateAsc");
-  const [statusFilter, setStatusFilter] = useState("ALL");
-  const [priorityFilter, setPriorityFilter] = useState("ALL");
-  const [categoryFilter, setCategoryFilter] = useState("ALL");
-  const [viewMode, setViewMode] = useState("list"); // 'list' or 'board'
+  const [sortOrder, setSortOrder] = useState(
+    () => initialLocalPrefs?.sortOrder || preferences?.default_sort || "dueDateAsc",
+  );
+  const [statusFilter, setStatusFilter] = useState(
+    () => initialLocalPrefs?.statusFilter || preferences?.my_tasks_filters?.status || "ALL",
+  );
+  const [priorityFilter, setPriorityFilter] = useState(
+    () => initialLocalPrefs?.priorityFilter || preferences?.my_tasks_filters?.priority || "ALL",
+  );
+  const [categoryFilter, setCategoryFilter] = useState(
+    () => initialLocalPrefs?.categoryFilter || preferences?.my_tasks_filters?.category || "ALL",
+  );
+  const [viewMode, setViewMode] = useState(() => {
+    const prefView = initialLocalPrefs?.viewMode || preferences?.default_task_view;
+    return prefView === "board" ? "board" : "list";
+  }); // 'list' or 'board'
+  const hydratedPrefsRef = useRef(false);
 
   const { t, i18n } = useTranslation();
   const isVi = i18n.language === "vi";
@@ -129,6 +152,45 @@ const MyTasks = () => {
   const [isAIFilePlannerModalOpen, setIsAIFilePlannerModalOpen] =
     useState(false);
 
+  // Hydrate filters/view from server preferences once after Google/Email login
+  useEffect(() => {
+    if (!preferences || hydratedPrefsRef.current) return;
+    hydratedPrefsRef.current = true;
+    if (preferences.default_sort) setSortOrder(preferences.default_sort);
+    if (preferences.default_task_view === "board" || preferences.default_task_view === "list") {
+      setViewMode(preferences.default_task_view);
+    }
+    if (preferences.my_tasks_filters) {
+      if (preferences.my_tasks_filters.status) setStatusFilter(preferences.my_tasks_filters.status);
+      if (preferences.my_tasks_filters.priority) setPriorityFilter(preferences.my_tasks_filters.priority);
+      if (preferences.my_tasks_filters.category) setCategoryFilter(preferences.my_tasks_filters.category);
+    }
+  }, [preferences]);
+
+  // Persist view/sort/filters per user locally & sync to DB (debounced)
+  useEffect(() => {
+    if (!userId) return;
+    try {
+      localStorage.setItem(
+        `mytasks_prefs_${userId}`,
+        JSON.stringify({ sortOrder, statusFilter, priorityFilter, categoryFilter, viewMode }),
+      );
+    } catch {}
+
+    const syncTimer = setTimeout(() => {
+      updatePreferences?.({
+        default_sort: sortOrder,
+        default_task_view: viewMode,
+        my_tasks_filters: {
+          status: statusFilter,
+          priority: priorityFilter,
+          category: categoryFilter,
+        },
+      });
+    }, 800);
+    return () => clearTimeout(syncTimer);
+  }, [userId, sortOrder, statusFilter, priorityFilter, categoryFilter, viewMode, updatePreferences]);
+
   const hasActiveFilters = Boolean(
     searchInput.trim() ||
       searchQuery.trim() ||
@@ -145,28 +207,66 @@ const MyTasks = () => {
     setCategoryFilter("ALL");
   };
 
-  // Load Categories on mount
-  useEffect(() => {
-    const fetchCategories = async () => {
-      try {
-        const data = await getCategories();
-        if (data.success && data.data) {
-          setCategories(data.data);
-        }
-      } catch (err) {
-        console.error("Failed to load categories", err);
-      }
-    };
-    fetchCategories();
-  }, []);
+  // Cached Categories via React Query
+  const { data: categories = [] } = useQuery({
+    queryKey: ["categories", userId],
+    queryFn: async () => {
+      const res = await getCategories();
+      return res?.success && Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: Boolean(userId),
+    staleTime: 60 * 1000,
+  });
 
   // Search Debounce
   useEffect(() => {
     const timerId = setTimeout(() => {
       setSearchQuery(searchInput);
-    }, 500);
+    }, 350);
     return () => clearTimeout(timerId);
   }, [searchInput]);
+
+  const currentQueryKey = [
+    "tasks",
+    userId,
+    { searchQuery, sortOrder, statusFilter, priorityFilter, categoryFilter },
+  ];
+
+  // Cached & Deduplicated Tasks Query
+  const {
+    data: tasks = [],
+    isLoading,
+    error: queryError,
+    refetch: refetchTasks,
+  } = useQuery({
+    queryKey: currentQueryKey,
+    queryFn: async () => {
+      const params = { sort: sortOrder };
+      if (searchQuery.trim()) params.search = searchQuery.trim();
+      if (statusFilter !== "ALL") params.status = statusFilter;
+      if (priorityFilter !== "ALL") params.priority = priorityFilter;
+      if (categoryFilter !== "ALL") params.category = categoryFilter;
+      const data = await getTasks(params);
+      return data?.success && Array.isArray(data.data) ? data.data : [];
+    },
+    enabled: Boolean(userId),
+    placeholderData: keepPreviousData,
+    staleTime: 20 * 1000,
+  });
+
+  const error = queryError
+    ? queryError.response?.data?.message || queryError.message || t("tasks.failedFetch")
+    : null;
+
+  const invalidateTaskQueries = () => {
+    queryClient.invalidateQueries({ queryKey: ["tasks"] });
+    queryClient.invalidateQueries({ queryKey: ["taskStats"] });
+  };
+
+  const fetchTasks = async () => {
+    invalidateTaskQueries();
+    return refetchTasks();
+  };
 
   // Listen for keyboard shortcut event, live AI task updates & ?new=1 param
   useEffect(() => {
@@ -177,10 +277,10 @@ const MyTasks = () => {
   }, []);
 
   useEffect(() => {
-    const handleTasksUpdated = () => fetchTasks(false);
+    const handleTasksUpdated = () => invalidateTaskQueries();
     window.addEventListener("tasksUpdated", handleTasksUpdated);
     return () => window.removeEventListener("tasksUpdated", handleTasksUpdated);
-  }, [sortOrder, searchQuery, statusFilter, priorityFilter, categoryFilter]);
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -189,38 +289,6 @@ const MyTasks = () => {
       navigate("/my-tasks", { replace: true });
     }
   }, [location.search, navigate]);
-
-  // Load Tasks based on filters
-  const fetchTasks = async (showLoading = true) => {
-    if (showLoading) setIsLoading(true);
-    setError(null);
-    try {
-      const params = { sort: sortOrder };
-      if (searchQuery.trim()) params.search = searchQuery.trim();
-      if (statusFilter !== "ALL") params.status = statusFilter;
-      if (priorityFilter !== "ALL") params.priority = priorityFilter;
-      if (categoryFilter !== "ALL") params.category = categoryFilter;
-
-      const data = await getTasks(params);
-      if (data.success) {
-        setTasks(data.data || []);
-      }
-    } catch (err) {
-      if (err?.code === "ERR_CANCELED" || err?.response?.status === 401) {
-        return;
-      }
-      setError(
-        err.response?.data?.message || err.message || t("tasks.failedFetch"),
-      );
-      toast.error(t("tasks.failedFetch"));
-    } finally {
-      if (showLoading) setIsLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchTasks();
-  }, [searchQuery, sortOrder, statusFilter, priorityFilter, categoryFilter]);
 
   // Handlers
   const handleOpenCreate = () => {
@@ -288,6 +356,11 @@ const MyTasks = () => {
   };
 
   const handleTaskStatusChange = async (taskId, newStatus) => {
+    const previousTasks = queryClient.getQueryData(currentQueryKey);
+    queryClient.setQueryData(currentQueryKey, (old = []) =>
+      old.map((item) => (item.id === taskId ? { ...item, status: newStatus } : item)),
+    );
+
     try {
       const task = tasks.find((t) => t.id === taskId);
       const response = await updateTask(taskId, { status: newStatus });
@@ -303,18 +376,24 @@ const MyTasks = () => {
         });
         fetchStreaks();
       }
-      fetchTasks(false);
+      invalidateTaskQueries();
     } catch (error) {
+      if (previousTasks) queryClient.setQueryData(currentQueryKey, previousTasks);
       toast.error("Failed to update task status");
     }
   };
 
   const handleDeleteConfirm = async (taskId) => {
+    const previousTasks = queryClient.getQueryData(currentQueryKey);
+    queryClient.setQueryData(currentQueryKey, (old = []) =>
+      old.filter((item) => item.id !== taskId),
+    );
     try {
       await deleteTask(taskId);
       toast.success(t("tasks.deleted"));
-      fetchTasks(false);
+      invalidateTaskQueries();
     } catch (err) {
+      if (previousTasks) queryClient.setQueryData(currentQueryKey, previousTasks);
       toast.error("Failed to delete task");
     }
   };
@@ -366,8 +445,13 @@ const MyTasks = () => {
   };
 
   const handleToggleStatus = async (task) => {
+    const newStatus = task.status === "COMPLETED" ? "TODO" : "COMPLETED";
+    const previousTasks = queryClient.getQueryData(currentQueryKey);
+    queryClient.setQueryData(currentQueryKey, (old = []) =>
+      old.map((item) => (item.id === task.id ? { ...item, status: newStatus } : item)),
+    );
+
     try {
-      const newStatus = task.status === "COMPLETED" ? "TODO" : "COMPLETED";
       const response = await updateTask(task.id, {
         ...task,
         status: newStatus,
@@ -397,8 +481,9 @@ const MyTasks = () => {
           );
         }
       }
-      fetchTasks(false);
+      invalidateTaskQueries();
     } catch (err) {
+      if (previousTasks) queryClient.setQueryData(currentQueryKey, previousTasks);
       toast.error("Failed to update status");
     }
   };
@@ -1784,12 +1869,7 @@ const MyTasks = () => {
           isOpen={isCategoryModalOpen}
           onClose={() => {
             setIsCategoryModalOpen(false);
-            // Refresh categories when closing modal
-            const fetchCategories = async () => {
-              const data = await getCategories();
-              if (data.success && data.data) setCategories(data.data);
-            };
-            fetchCategories();
+            queryClient.invalidateQueries({ queryKey: ["categories"] });
           }}
         />
 

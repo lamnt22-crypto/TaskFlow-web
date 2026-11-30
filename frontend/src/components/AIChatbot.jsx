@@ -13,6 +13,7 @@ import {
   sendChatMessage,
 } from '../services/aiService';
 import { AuthContext } from '../context/AuthContext';
+import { queryClient } from '../config/queryClient';
 import { resolveAvatarUrl } from '../utils/avatarUrl';
 import { PriorityBadge } from './Badge';
 import HolographicOrb3D from './HolographicOrb3D';
@@ -98,6 +99,8 @@ const TaskBreakdownCard = ({ data }) => {
       await api.post('/tasks', { title: data.taskTitle, subtasks: data.subtasks });
       setIsCreated(true);
       toast.success('Đã tạo công việc kèm subtasks!');
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['taskStats'] });
       window.dispatchEvent(new CustomEvent('tasksUpdated'));
     } catch (error) {
       console.error(error);
@@ -152,6 +155,8 @@ const SingleTaskCard = ({ data }) => {
       await api.post('/tasks', payload);
       setIsCreated(true);
       toast.success('Đã thêm vào danh sách công việc!');
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['taskStats'] });
       window.dispatchEvent(new CustomEvent('tasksUpdated'));
     } catch (error) {
       console.error(error);
@@ -223,6 +228,8 @@ const PlanBatchCard = ({ data }) => {
       );
       setIsCreated(true);
       toast.success(`Đã thêm ${items.length} công việc từ kế hoạch vào TaskFlow!`);
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['taskStats'] });
       window.dispatchEvent(new CustomEvent('tasksUpdated'));
     } catch (error) {
       console.error(error);
@@ -268,6 +275,7 @@ const PlanBatchCard = ({ data }) => {
 
 const AIChatbot = () => {
   const { user, isAuthenticated } = useContext(AuthContext);
+  const userId = user?.userId || user?.id || null;
   const { i18n } = useTranslation();
   const isVi = i18n.language === 'vi';
 
@@ -304,7 +312,19 @@ const AIChatbot = () => {
     }
   }, [messages, isOpen]);
 
-  // Load sessions & latest history when opened for the first time
+  // Persist active chat session ID per user so re-login restores the exact conversation
+  useEffect(() => {
+    if (!userId) return;
+    try {
+      if (activeSessionId) {
+        localStorage.setItem(`ai_active_session_${userId}`, String(activeSessionId));
+      } else {
+        localStorage.removeItem(`ai_active_session_${userId}`);
+      }
+    } catch {}
+  }, [userId, activeSessionId]);
+
+  // Load sessions & latest (or saved) history when opened for the first time
   useEffect(() => {
     if (!isOpen || !isAuthenticated || hasBootstrappedRef.current) return;
     hasBootstrappedRef.current = true;
@@ -317,9 +337,19 @@ const AIChatbot = () => {
         setSessions(list);
 
         if (list.length > 0) {
-          const latestId = list[0].id;
-          setActiveSessionId(latestId);
-          const msgs = await getChatHistory(latestId);
+          let preferredId = null;
+          if (userId) {
+            try {
+              const savedRaw = localStorage.getItem(`ai_active_session_${userId}`);
+              const parsedId = savedRaw ? parseInt(savedRaw, 10) : null;
+              if (parsedId && list.some((s) => s.id === parsedId)) {
+                preferredId = parsedId;
+              }
+            } catch {}
+          }
+          const targetId = preferredId || list[0].id;
+          setActiveSessionId(targetId);
+          const msgs = await getChatHistory(targetId);
           setMessages(Array.isArray(msgs) ? msgs : []);
         } else {
           setMessages([]);
@@ -332,7 +362,7 @@ const AIChatbot = () => {
     };
 
     loadInitial();
-  }, [isOpen, isAuthenticated]);
+  }, [isOpen, isAuthenticated, userId]);
 
   // Reset state if user logs out
   useEffect(() => {
@@ -344,6 +374,12 @@ const AIChatbot = () => {
       setActiveSessionId(null);
     }
   }, [isAuthenticated]);
+
+  useEffect(() => {
+    return () => {
+      if (attachmentPreviewUrl) URL.revokeObjectURL(attachmentPreviewUrl);
+    };
+  }, [attachmentPreviewUrl]);
 
   if (!isAuthenticated) return null;
 
@@ -416,12 +452,6 @@ const AIChatbot = () => {
     setAttachmentPreviewUrl(null);
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
-
-  useEffect(() => {
-    return () => {
-      if (attachmentPreviewUrl) URL.revokeObjectURL(attachmentPreviewUrl);
-    };
-  }, [attachmentPreviewUrl]);
 
   const handleSelectFile = async (rawFile) => {
     if (!rawFile) return;

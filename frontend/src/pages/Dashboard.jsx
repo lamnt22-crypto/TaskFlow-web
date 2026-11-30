@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useMemo } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import Layout from '../components/Layout';
 import { getTaskStats, getTasks, createTask, updateTask } from '../services/taskService';
 import { getCategories } from '../services/categoryService';
@@ -33,15 +34,10 @@ import {
 
 const Dashboard = () => {
   const { user } = useContext(AuthContext);
+  const userId = user?.userId || user?.id || null;
   const { isDarkMode } = useContext(ThemeContext);
   const navigate = useNavigate();
-  const [stats, setStats] = useState(null);
-  const [todayTasks, setTodayTasks] = useState([]);
-  const [upcomingTasks, setUpcomingTasks] = useState([]);
-  const [allTasks, setAllTasks] = useState([]);
-  const [categories, setCategories] = useState([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const queryClient = useQueryClient();
   const { t, i18n } = useTranslation();
   const isVi = i18n.language === 'vi';
   const { triggerConfetti, fetchStreaks, playTingSound } = useGamification();
@@ -57,32 +53,80 @@ const Dashboard = () => {
   const [isAIPlannerModalOpen, setIsAIPlannerModalOpen] = useState(false);
   const [isAIFilePlannerModalOpen, setIsAIFilePlannerModalOpen] = useState(false);
 
-  const fetchData = async () => {
-    try {
-      setIsLoading(true);
-      const [statsData, todayData, upcomingData, allData, catsData] = await Promise.all([
-        getTaskStats(),
-        getTasks({ dueDate: 'today' }),
-        getTasks({ dueDate: 'upcoming', sort: 'dueDateAsc' }),
-        getTasks(),
-        getCategories(),
-      ]);
+  const {
+    data: stats = null,
+    isLoading: statsLoading,
+    error: statsError,
+  } = useQuery({
+    queryKey: ['taskStats', userId],
+    queryFn: async () => {
+      const res = await getTaskStats();
+      return res?.success ? res.data : null;
+    },
+    enabled: Boolean(userId),
+    staleTime: 25 * 1000,
+  });
 
-      if (statsData.success) setStats(statsData.data);
-      if (todayData.success) setTodayTasks(todayData.data || []);
-      if (upcomingData.success) setUpcomingTasks(upcomingData.data || []);
-      if (allData.success) setAllTasks(allData.data || []);
-      if (catsData.success) setCategories(catsData.data || []);
-    } catch (err) {
-      setError(err.response?.data?.message || err.message || 'Failed to load dashboard data');
-    } finally {
-      setIsLoading(false);
-    }
+  const {
+    data: allTasks = [],
+    isLoading: tasksLoading,
+    error: tasksError,
+  } = useQuery({
+    queryKey: ['tasks', userId, 'all'],
+    queryFn: async () => {
+      const res = await getTasks();
+      return res?.success && Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: Boolean(userId),
+    staleTime: 30 * 1000,
+  });
+
+  const { data: categories = [] } = useQuery({
+    queryKey: ['categories', userId],
+    queryFn: async () => {
+      const res = await getCategories();
+      return res?.success && Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: Boolean(userId),
+    staleTime: 60 * 1000,
+  });
+
+  const isLoading = (statsLoading && !stats) || (tasksLoading && allTasks.length === 0);
+  const rawError = statsError || tasksError;
+  const error = rawError
+    ? rawError.response?.data?.message || rawError.message || 'Failed to load dashboard data'
+    : null;
+
+  const { todayTasks, upcomingTasks } = useMemo(() => {
+    const startOfToday = new Date();
+    startOfToday.setHours(0, 0, 0, 0);
+    const todayMs = startOfToday.getTime();
+
+    const todayList = [];
+    const upcomingList = [];
+
+    allTasks.forEach((task) => {
+      if (!task.due_date) return;
+      const d = new Date(task.due_date);
+      if (Number.isNaN(d.getTime())) return;
+      d.setHours(0, 0, 0, 0);
+      const ms = d.getTime();
+      if (ms === todayMs) {
+        todayList.push(task);
+      } else if (ms > todayMs && task.status !== 'COMPLETED') {
+        upcomingList.push(task);
+      }
+    });
+
+    upcomingList.sort((a, b) => new Date(a.due_date) - new Date(b.due_date));
+    return { todayTasks: todayList, upcomingTasks: upcomingList };
+  }, [allTasks]);
+
+  const fetchData = () => {
+    queryClient.invalidateQueries({ queryKey: ['taskStats'] });
+    queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    queryClient.invalidateQueries({ queryKey: ['categories'] });
   };
-
-  useEffect(() => {
-    fetchData();
-  }, []);
 
   useEffect(() => {
     const handleOpenCreateModal = () => handleOpenCreate();

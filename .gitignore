@@ -4,7 +4,18 @@ npm-debug.log
 
 # Environment variables
 .env
-.env.local
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Secrets & certificates
+*.pem
+*.key
 
 # MacOS
 .DS_Store

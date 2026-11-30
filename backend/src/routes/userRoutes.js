@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const userController = require('../controllers/userController');
 const authMiddleware = require('../middlewares/authMiddleware');
+const { preferencesValidation } = require('../middlewares/validators');
 const multer = require('multer');
 
 // Use memory storage so avatars persist in PostgreSQL as Data URLs across ephemeral cloud restarts (Render)
@@ -29,5 +30,9 @@ router.put('/me', userController.updateMyProfile);
 
 // Upload avatar
 router.post('/me/avatar', upload.single('avatar'), userController.uploadAvatar);
+
+// User preferences (persisted across logins & devices)
+router.get('/preferences', userController.getPreferences);
+router.put('/preferences', preferencesValidation, userController.updatePreferences);
 
 module.exports = router;

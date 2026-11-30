@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useContext } from 'react';
 import { Link } from 'react-router-dom';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AuthContext } from '../context/AuthContext';
 import Layout from '../components/Layout';
 import TaskCard from '../components/TaskCard';
 import TaskModal from '../components/TaskModal';
@@ -138,9 +140,9 @@ const KanbanColumn = ({ statusKey, config, tasks, onEdit, onDelete, onStatusChan
 };
 
 const Kanban = () => {
-  const [tasks, setTasks] = useState([]);
-  const [categories, setCategories] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { user } = useContext(AuthContext);
+  const userId = user?.userId || user?.id || null;
+  const queryClient = useQueryClient();
   const [activeTask, setActiveTask] = useState(null);
 
   // Filters & Mobile Tab
@@ -195,26 +197,42 @@ const Kanban = () => {
     useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 6 } }),
   );
 
-  const fetchBoardData = async () => {
-    try {
-      const [tasksRes, catRes] = await Promise.all([getTasks(), getCategories()]);
-      setCategories(catRes.data || []);
+  const { data: rawTasks = [], isLoading: tasksLoading } = useQuery({
+    queryKey: ['tasks', userId, 'all'],
+    queryFn: async () => {
+      const res = await getTasks();
+      return res?.success && Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: Boolean(userId),
+    staleTime: 30 * 1000,
+  });
 
-      const enrichedTasks = (tasksRes.data || []).map((task) => ({
+  const { data: categories = [] } = useQuery({
+    queryKey: ['categories', userId],
+    queryFn: async () => {
+      const res = await getCategories();
+      return res?.success && Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: Boolean(userId),
+    staleTime: 60 * 1000,
+  });
+
+  const tasks = useMemo(
+    () =>
+      rawTasks.map((task) => ({
         ...task,
-        category: (catRes.data || []).find((c) => c.id === task.category_id) || null,
-      }));
-      setTasks(enrichedTasks);
-    } catch (error) {
-      console.error('Error fetching board data:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+        category: categories.find((c) => c.id === task.category_id) || null,
+      })),
+    [rawTasks, categories],
+  );
 
-  useEffect(() => {
-    fetchBoardData();
-  }, []);
+  const loading = tasksLoading && rawTasks.length === 0;
+
+  const fetchBoardData = () => {
+    queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    queryClient.invalidateQueries({ queryKey: ['taskStats'] });
+    queryClient.invalidateQueries({ queryKey: ['categories'] });
+  };
 
   useEffect(() => {
     const handleOpenCreateModal = () => handleOpenCreate('TODO');
@@ -231,7 +249,12 @@ const Kanban = () => {
     const task = tasks.find((item) => item.id === taskId);
     if (!task || task.status === newStatus) return;
 
-    setTasks((prev) => prev.map((item) => (item.id === taskId ? { ...item, status: newStatus } : item)));
+    const allKey = ['tasks', userId, 'all'];
+    const previousTasks = queryClient.getQueryData(allKey);
+    queryClient.setQueryData(allKey, (old = []) =>
+      old.map((item) => (item.id === taskId ? { ...item, status: newStatus } : item)),
+    );
+
     try {
       const response = await updateTask(taskId, { status: newStatus });
       toast.success(t('kanban.movedTo', { status: t(`enums.status.${newStatus}`) }));
@@ -249,6 +272,7 @@ const Kanban = () => {
       }
       fetchBoardData();
     } catch (error) {
+      if (previousTasks) queryClient.setQueryData(allKey, previousTasks);
       toast.error(isVi ? 'Không thể cập nhật trạng thái' : 'Failed to update task status');
       fetchBoardData();
     }

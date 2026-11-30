@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
+import { queryClient } from '../config/queryClient';
 import Layout from '../components/Layout';
 import { getTaskById, updateTask, deleteTask } from '../services/taskService';
 import { getCategories } from '../services/categoryService';
@@ -69,6 +70,8 @@ const TaskDetail = () => {
         }
       }
       fetchTaskDetails();
+      queryClient.invalidateQueries({ queryKey: ['tasks'] });
+      queryClient.invalidateQueries({ queryKey: ['taskStats'] });
     } catch (err) {
       console.error('Failed to change status');
     }
@@ -90,10 +93,14 @@ const TaskDetail = () => {
     }
     setIsEditModalOpen(false);
     fetchTaskDetails();
+    queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    queryClient.invalidateQueries({ queryKey: ['taskStats'] });
   };
 
   const handleDeleteConfirm = async () => {
     await deleteTask(task.id);
+    queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    queryClient.invalidateQueries({ queryKey: ['taskStats'] });
     setIsDeleteModalOpen(false);
     navigate('/my-tasks');
   };

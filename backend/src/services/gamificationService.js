@@ -1,4 +1,5 @@
 const { query } = require('../config/database');
+const { getCached, setCached, deleteCached } = require('../config/cache');
 
 const recordTaskCompletion = async (userId, dbClient = null) => {
   const exec = dbClient ? (text, params) => dbClient.query(text, params) : query;
@@ -52,10 +53,15 @@ const recordTaskCompletion = async (userId, dbClient = null) => {
     [newStreak, highestStreak, today, userId]
   );
 
+  deleteCached(`gamification:u:${userId}`);
   return { currentStreak: newStreak, highestStreak };
 };
 
 const getGamificationData = async (userId) => {
+  const cacheKey = `gamification:u:${userId}`;
+  const cached = getCached(cacheKey);
+  if (cached !== undefined) return cached;
+
   const userResult = await query(
     'SELECT current_streak, highest_streak FROM Users WHERE id = $1',
     [userId]
@@ -74,10 +80,12 @@ const getGamificationData = async (userId) => {
     [userId, oneYearAgo.toISOString().split('T')[0]]
   );
 
-  return {
+  const payload = {
     streaks: userResult.rows[0] || { current_streak: 0, highest_streak: 0 },
     activity: activityResult.rows,
   };
+  setCached(cacheKey, payload, 30);
+  return payload;
 };
 
 module.exports = {

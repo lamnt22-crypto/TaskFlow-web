@@ -114,8 +114,52 @@ const uploadAvatar = async (req, res, next) => {
   }
 };
 
+const getPreferences = async (req, res, next) => {
+  try {
+    const userId = req.user.userId || req.user.id;
+    const prefs = await userService.getUserPreferences(userId);
+    return res.status(200).json({
+      success: true,
+      data: prefs,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+const updatePreferences = async (req, res, next) => {
+  try {
+    const userId = req.user.userId || req.user.id;
+    const {
+      kanban_column_order,
+      default_task_view,
+      default_sort,
+      sidebar_collapsed,
+      my_tasks_filters,
+    } = req.body || {};
+
+    const payload = {};
+    if (kanban_column_order !== undefined) payload.kanban_column_order = kanban_column_order;
+    if (default_task_view !== undefined) payload.default_task_view = default_task_view;
+    if (default_sort !== undefined) payload.default_sort = default_sort;
+    if (sidebar_collapsed !== undefined) payload.sidebar_collapsed = sidebar_collapsed;
+    if (my_tasks_filters !== undefined) payload.my_tasks_filters = my_tasks_filters;
+
+    const updated = await userService.updateUserPreferences(userId, payload);
+    return res.status(200).json({
+      success: true,
+      message: 'Preferences updated successfully',
+      data: updated,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getMyProfile,
   updateMyProfile,
-  uploadAvatar
+  uploadAvatar,
+  getPreferences,
+  updatePreferences,
 };

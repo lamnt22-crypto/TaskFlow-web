@@ -1,14 +1,80 @@
-import React, { createContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useState, useEffect, useCallback, useContext } from 'react';
 import { incrementPomodoro } from '../services/taskService';
+import { AuthContext } from './AuthContext';
 
 export const PomodoroContext = createContext();
 
+const getStorageKey = (uid) => (uid ? `taskflow_pomodoro_${uid}` : null);
+
 export const PomodoroProvider = ({ children }) => {
+  const { user, isAuthenticated } = useContext(AuthContext);
+  const userId = user?.userId || user?.id || null;
+
   const [activeTask, setActiveTask] = useState(null);
-  const [timeLeft, setTimeLeft] = useState(25 * 60); // Default 25 minutes
+  const [timeLeft, setTimeLeft] = useState(25 * 60);
   const [initialTime, setInitialTime] = useState(25 * 60);
   const [isActive, setIsActive] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
+
+  // Restore saved Pomodoro timer session when user logs in / reloads
+  useEffect(() => {
+    if (!isAuthenticated || !userId) {
+      setActiveTask(null);
+      setIsActive(false);
+      setIsPaused(false);
+      return;
+    }
+
+    const key = getStorageKey(userId);
+    if (!key) return;
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!saved?.activeTask) return;
+
+      let restoredTimeLeft = Number(saved.timeLeft ?? 25 * 60);
+      if (saved.isActive && !saved.isPaused && saved.savedAt) {
+        const elapsedSec = Math.max(0, Math.floor((Date.now() - saved.savedAt) / 1000));
+        restoredTimeLeft = Math.max(0, restoredTimeLeft - elapsedSec);
+      }
+
+      setActiveTask(saved.activeTask);
+      setInitialTime(Number(saved.initialTime ?? 25 * 60));
+      setTimeLeft(restoredTimeLeft);
+      setIsActive(restoredTimeLeft > 0 ? Boolean(saved.isActive) : false);
+      setIsPaused(restoredTimeLeft > 0 ? Boolean(saved.isPaused) : false);
+    } catch {
+      // Ignore malformed stored state
+    }
+  }, [isAuthenticated, userId]);
+
+  // Persist active Pomodoro session per user
+  useEffect(() => {
+    if (!userId) return;
+    const key = getStorageKey(userId);
+    if (!key) return;
+
+    try {
+      if (!activeTask) {
+        localStorage.removeItem(key);
+      } else {
+        localStorage.setItem(
+          key,
+          JSON.stringify({
+            activeTask,
+            timeLeft,
+            initialTime,
+            isActive,
+            isPaused,
+            savedAt: Date.now(),
+          }),
+        );
+      }
+    } catch {
+      // Ignore storage quota issues
+    }
+  }, [userId, activeTask, timeLeft, initialTime, isActive, isPaused]);
 
   // Play a beep sound using Web Audio API
   const playBeep = useCallback(() => {
@@ -18,7 +84,7 @@ export const PomodoroProvider = ({ children }) => {
       const gainNode = audioCtx.createGain();
 
       oscillator.type = 'sine';
-      oscillator.frequency.setValueAtTime(880, audioCtx.currentTime); // A5 note
+      oscillator.frequency.setValueAtTime(880, audioCtx.currentTime);
       oscillator.frequency.exponentialRampToValueAtTime(440, audioCtx.currentTime + 0.5);
 
       gainNode.gain.setValueAtTime(0.1, audioCtx.currentTime);
@@ -30,7 +96,7 @@ export const PomodoroProvider = ({ children }) => {
       oscillator.start();
       oscillator.stop(audioCtx.currentTime + 1);
     } catch (e) {
-      console.warn("AudioContext not supported or blocked", e);
+      console.warn('AudioContext not supported or blocked', e);
     }
   }, []);
 
@@ -45,22 +111,20 @@ export const PomodoroProvider = ({ children }) => {
       setIsActive(false);
       setIsPaused(false);
       playBeep();
-      
-      // Fire browser notification
-      if ("Notification" in window && Notification.permission === "granted") {
-        new Notification("Hết giờ! ⏰", {
-          body: activeTask ? `Bạn đã hoàn thành phiên tập trung cho: ${activeTask.title}` : "Thời gian tập trung đã kết thúc!",
+
+      if ('Notification' in window && Notification.permission === 'granted') {
+        new Notification('Hết giờ! ⏰', {
+          body: activeTask
+            ? `Bạn đã hoàn thành phiên tập trung cho: ${activeTask.title}`
+            : 'Thời gian tập trung đã kết thúc!',
         });
       }
-      
-      // Increment Pomodoro in Backend
+
       if (activeTask && activeTask.id) {
-        incrementPomodoro(activeTask.id).catch(err => {
-          console.error("Failed to increment pomodoro count", err);
+        incrementPomodoro(activeTask.id).catch((err) => {
+          console.error('Failed to increment pomodoro count', err);
         });
       }
-      
-      // We don't mark as completed automatically based on user choice
     }
 
     return () => {
@@ -80,9 +144,8 @@ export const PomodoroProvider = ({ children }) => {
   const startTimer = () => {
     setIsActive(true);
     setIsPaused(false);
-    
-    // Request notification permission if not granted yet
-    if ("Notification" in window && Notification.permission !== "granted" && Notification.permission !== "denied") {
+
+    if ('Notification' in window && Notification.permission !== 'granted' && Notification.permission !== 'denied') {
       Notification.requestPermission();
     }
   };
@@ -118,7 +181,7 @@ export const PomodoroProvider = ({ children }) => {
         togglePause,
         stopFocus,
         updateTime,
-        startTimer
+        startTimer,
       }}
     >
       {children}

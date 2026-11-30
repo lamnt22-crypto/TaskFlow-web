@@ -1,7 +1,7 @@
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
-const { query } = require('../config/database');
+const { query, withTransaction } = require('../config/database');
 const { getJwtAccessSecret, getJwtExpiresIn } = require('../config/jwt');
 
 /**
@@ -12,9 +12,10 @@ const hashRefreshToken = (token) => {
 };
 
 /**
- * Generate and persist a refresh token for a user.
+ * Generate and persist a refresh token for a user, cleaning up expired tokens.
  */
-const createRefreshToken = async (userId) => {
+const createRefreshToken = async (userId, dbClient = null) => {
+  const exec = dbClient ? (text, params) => dbClient.query(text, params) : query;
   const refreshToken = crypto.randomBytes(40).toString('hex');
   const hashedToken = hashRefreshToken(refreshToken);
 
@@ -23,7 +24,8 @@ const createRefreshToken = async (userId) => {
   const expiresAt = new Date();
   expiresAt.setDate(expiresAt.getDate() + days);
 
-  await query(
+  await exec('DELETE FROM RefreshTokens WHERE user_id = $1 AND expires_at < NOW()', [userId]);
+  await exec(
     `INSERT INTO RefreshTokens (user_id, hashed_token, expires_at) VALUES ($1, $2, $3)`,
     [userId, hashedToken, expiresAt]
   );
@@ -93,30 +95,36 @@ const loginUser = async (email, password) => {
 const refreshAccessToken = async (rawRefreshToken) => {
   const hashedToken = hashRefreshToken(rawRefreshToken);
 
-  const tokenResult = await query(
-    `SELECT user_id, expires_at FROM RefreshTokens WHERE hashed_token = $1`,
-    [hashedToken]
-  );
+  return withTransaction(async (client) => {
+    const tokenResult = await client.query(
+      `SELECT id, user_id, expires_at FROM RefreshTokens WHERE hashed_token = $1 FOR UPDATE`,
+      [hashedToken]
+    );
 
-  const record = tokenResult.rows[0];
-  if (!record) throw { statusCode: 401, message: 'Invalid or missing refresh token' };
+    const record = tokenResult.rows[0];
+    if (!record) throw { statusCode: 401, message: 'Invalid or missing refresh token' };
 
-  if (new Date() > new Date(record.expires_at)) {
-    await query('DELETE FROM RefreshTokens WHERE hashed_token = $1', [hashedToken]);
-    throw { statusCode: 401, message: 'Refresh token expired' };
-  }
+    if (new Date() > new Date(record.expires_at)) {
+      await client.query('DELETE FROM RefreshTokens WHERE id = $1', [record.id]);
+      throw { statusCode: 401, message: 'Refresh token expired' };
+    }
 
-  const userResult = await query('SELECT id, email FROM Users WHERE id = $1', [record.user_id]);
-  const user = userResult.rows[0];
-  if (!user) throw { statusCode: 401, message: 'User not found' };
+    const userResult = await client.query('SELECT id, email FROM Users WHERE id = $1', [record.user_id]);
+    const user = userResult.rows[0];
+    if (!user) throw { statusCode: 401, message: 'User not found' };
 
-  const accessToken = jwt.sign(
-    { userId: user.id, email: user.email },
-    getJwtAccessSecret(),
-    { expiresIn: getJwtExpiresIn() }
-  );
+    // Rotate refresh token so stolen tokens cannot be reused indefinitely
+    await client.query('DELETE FROM RefreshTokens WHERE id = $1', [record.id]);
+    const { refreshToken: newRefreshToken, days } = await createRefreshToken(user.id, client);
 
-  return { accessToken };
+    const accessToken = jwt.sign(
+      { userId: user.id, email: user.email },
+      getJwtAccessSecret(),
+      { expiresIn: getJwtExpiresIn() }
+    );
+
+    return { accessToken, refreshToken: newRefreshToken, days };
+  });
 };
 
 const logoutUser = async (rawRefreshToken) => {

@@ -1,5 +1,10 @@
+const crypto = require('crypto');
+const NodeCache = require('node-cache');
 const { GoogleGenAI } = require('@google/genai');
 const { buildGeminiContents } = require('./documentParser');
+const { aiQueue } = require('./aiQueue');
+
+const aiResponseCache = new NodeCache({ stdTTL: 180, checkperiod: 60, maxKeys: 500 });
 
 const DEFAULT_GEMINI_MODELS = [
   'gemini-3-flash-preview',
@@ -106,7 +111,15 @@ function getFallbackProviders() {
       endpoint: 'https://api.groq.com/openai/v1/chat/completions',
       keys: groqKeys,
       models: Array.from(
-        new Set([envModel, 'qwen/qwen3.8-27b', 'openai/gpt-oss-120b', 'openai/gpt-oss-20b'].filter(Boolean)),
+        new Set(
+          [
+            envModel,
+            'qwen/qwen3.8-27b',
+            'llama-3.3-70b-versatile',
+            'openai/gpt-oss-120b',
+            'openai/gpt-oss-20b',
+          ].filter(Boolean),
+        ),
       ),
       supportsVision: false,
     });
@@ -853,28 +866,63 @@ async function* streamFallbackProvider(provider, { prompt, parsedDoc, maxTokens 
 }
 
 /**
- * Primary non-streaming AI generation entrypoint with Gemini Multi-Key Rotation + Multi-Provider Failover.
+ * Build deterministic SHA-256 cache key for repeated non-file AI prompts.
  */
-async function generateAIResponse({ prompt, parsedDoc = null, fastMode = false, maxTokens = 4096, temperature = 0.4 }) {
-  const contents = buildGeminiContents(prompt, parsedDoc);
+function buildPromptCacheKey(prompt, fastMode, maxTokens) {
+  const normalized = String(prompt || '').replace(/\s+/g, ' ').trim();
+  return `ai:${crypto
+    .createHash('sha256')
+    .update(`${fastMode ? '1' : '0'}:${maxTokens}:${normalized}`)
+    .digest('hex')}`;
+}
 
-  const geminiResult = await tryGeminiGenerate({ contents, fastMode });
-  if (geminiResult) return geminiResult;
-
-  if (parsedDoc?.kind === 'pdf_scan') {
-    throw new Error('Các máy chủ đọc PDF scan đang quá tải tạm thời. Vui lòng thử lại sau ít phút hoặc tải lên tệp PDF dạng văn bản/ảnh chụp.');
-  }
-
-  const fallbacks = getFallbackProviders();
-  for (const provider of fallbacks) {
-    const res = await callFallbackProvider(provider, { prompt, parsedDoc, maxTokens, temperature });
-    if (res) {
-      console.log(`✅ AI failover succeeded via ${provider.label} (${res.model}) in ${res.latencyMs}ms`);
-      return res;
+/**
+ * Primary non-streaming AI generation entrypoint with Cache + Concurrency Queue + Gemini Rotation + Multi-Provider Failover.
+ */
+async function generateAIResponse({
+  prompt,
+  parsedDoc = null,
+  fastMode = false,
+  maxTokens = 4096,
+  temperature = 0.4,
+  noCache = false,
+  cacheTtl = 180,
+}) {
+  const canUseCache = !noCache && !parsedDoc;
+  const cacheKey = canUseCache ? buildPromptCacheKey(prompt, fastMode, maxTokens) : null;
+  if (cacheKey) {
+    const cached = aiResponseCache.get(cacheKey);
+    if (cached) {
+      return { ...cached, fromCache: true, latencyMs: 1 };
     }
   }
 
-  throw new Error('Tất cả nguồn AI khả dụng hiện đang bận hoặc hết hạn mức. Vui lòng thử lại sau giây lát.');
+  const result = await aiQueue.add(async () => {
+    const contents = buildGeminiContents(prompt, parsedDoc);
+
+    const geminiResult = await tryGeminiGenerate({ contents, fastMode });
+    if (geminiResult) return geminiResult;
+
+    if (parsedDoc?.kind === 'pdf_scan') {
+      throw new Error('Các máy chủ đọc PDF scan đang quá tải tạm thời. Vui lòng thử lại sau ít phút hoặc tải lên tệp PDF dạng văn bản/ảnh chụp.');
+    }
+
+    const fallbacks = getFallbackProviders();
+    for (const provider of fallbacks) {
+      const res = await callFallbackProvider(provider, { prompt, parsedDoc, maxTokens, temperature });
+      if (res) {
+        console.log(`✅ AI failover succeeded via ${provider.label} (${res.model}) in ${res.latencyMs}ms`);
+        return res;
+      }
+    }
+
+    throw new Error('Tất cả nguồn AI khả dụng hiện đang bận hoặc hết hạn mức. Vui lòng thử lại sau giây lát.');
+  });
+
+  if (cacheKey && result?.text) {
+    aiResponseCache.set(cacheKey, result, cacheTtl);
+  }
+  return result;
 }
 
 /**

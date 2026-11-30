@@ -1,21 +1,29 @@
+import { lazy, Suspense } from 'react';
 import { Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider } from './context/AuthContext';
 import { PomodoroProvider } from './context/PomodoroContext';
-import Home from './pages/Home';
-import Login from './pages/Login';
-import Register from './pages/Register';
-import Dashboard from './pages/Dashboard';
-import MyTasks from './pages/MyTasks';
-import Kanban from './pages/Kanban';
-import Calendar from './pages/Calendar';
-import TaskDetail from './pages/TaskDetail';
-import Profile from './pages/Profile';
-import OAuthSuccess from './pages/OAuthSuccess';
+import { GamificationProvider } from './context/GamificationContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import AIChatbot from './components/AIChatbot';
-import { GamificationProvider } from './context/GamificationContext';
+
+const Home = lazy(() => import('./pages/Home'));
+const Login = lazy(() => import('./pages/Login'));
+const Register = lazy(() => import('./pages/Register'));
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const MyTasks = lazy(() => import('./pages/MyTasks'));
+const Kanban = lazy(() => import('./pages/Kanban'));
+const Calendar = lazy(() => import('./pages/Calendar'));
+const TaskDetail = lazy(() => import('./pages/TaskDetail'));
+const Profile = lazy(() => import('./pages/Profile'));
+const OAuthSuccess = lazy(() => import('./pages/OAuthSuccess'));
+
+const PageLoader = () => (
+  <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950">
+    <div className="w-9 h-9 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+  </div>
+);
 
 function App() {
   return (
@@ -23,8 +31,8 @@ function App() {
       <GamificationProvider>
         <AuthProvider>
           <PomodoroProvider>
-            <Toaster 
-              position="bottom-right" 
+            <Toaster
+              position="bottom-right"
               toastOptions={{
                 className: 'dark:bg-slate-800 dark:text-white',
                 style: {
@@ -32,25 +40,27 @@ function App() {
                   background: '#333',
                   color: '#fff',
                 },
-              }} 
+              }}
             />
-            <Routes>
-              <Route path="/" element={<Home />} />
-              <Route path="/login" element={<Login />} />
-              <Route path="/register" element={<Register />} />
-              <Route path="/oauth-success" element={<OAuthSuccess />} />
-              
-              {/* Protected Routes */}
-              <Route element={<ProtectedRoute />}>
-                <Route path="/dashboard" element={<Dashboard />} />
-                <Route path="/my-tasks" element={<MyTasks />} />
-                <Route path="/kanban" element={<Kanban />} />
-                <Route path="/calendar" element={<Calendar />} />
-                <Route path="/tasks/:id" element={<TaskDetail />} />
-                <Route path="/profile" element={<Profile />} />
-                <Route path="*" element={<Navigate to="/dashboard" replace />} />
-              </Route>
-            </Routes>
+            <Suspense fallback={<PageLoader />}>
+              <Routes>
+                <Route path="/" element={<Home />} />
+                <Route path="/login" element={<Login />} />
+                <Route path="/register" element={<Register />} />
+                <Route path="/oauth-success" element={<OAuthSuccess />} />
+
+                {/* Protected Routes */}
+                <Route element={<ProtectedRoute />}>
+                  <Route path="/dashboard" element={<Dashboard />} />
+                  <Route path="/my-tasks" element={<MyTasks />} />
+                  <Route path="/kanban" element={<Kanban />} />
+                  <Route path="/calendar" element={<Calendar />} />
+                  <Route path="/tasks/:id" element={<TaskDetail />} />
+                  <Route path="/profile" element={<Profile />} />
+                  <Route path="*" element={<Navigate to="/dashboard" replace />} />
+                </Route>
+              </Routes>
+            </Suspense>
             {/* Render Chatbot globally */}
             <AIChatbot />
           </PomodoroProvider>

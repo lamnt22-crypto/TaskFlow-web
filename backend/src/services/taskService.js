@@ -1,5 +1,6 @@
 const { query, withTransaction } = require('../config/database');
 const gamificationService = require('./gamificationService');
+const { getCached, setCached, invalidateUserTaskCaches } = require('../config/cache');
 
 const SUBTASKS_SUBQUERY = `
   COALESCE(
@@ -96,6 +97,10 @@ const getTasks = async (userId, filters = {}) => {
 };
 
 const getTaskStats = async (userId) => {
+  const cacheKey = `taskstats:u:${userId}`;
+  const cached = getCached(cacheKey);
+  if (cached !== undefined) return cached;
+
   const statsQuery = `
     SELECT
       COUNT(id)::int AS total_tasks,
@@ -126,7 +131,7 @@ const getTaskStats = async (userId) => {
   const totalTasks = stats.total_tasks || 0;
   const completedTasks = stats.completed_tasks || 0;
 
-  return {
+  const payload = {
     totalTasks,
     todoTasks: stats.todo_tasks || 0,
     inProgressTasks: stats.in_progress_tasks || 0,
@@ -136,6 +141,8 @@ const getTaskStats = async (userId) => {
     completionRate: totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 0,
     categoryPomodoros: pomodoroResult.rows || [],
   };
+  setCached(cacheKey, payload, 20);
+  return payload;
 };
 
 const getTaskById = async (userId, taskId) => {
@@ -189,6 +196,7 @@ const createTask = async (userId, data) => {
       return taskId;
     });
 
+    invalidateUserTaskCaches(userId);
     return await getTaskById(userId, newTaskId);
   } catch (error) {
     if (error.code === '23503') {
@@ -264,6 +272,7 @@ const updateTask = async (userId, taskId, data) => {
       return null;
     });
 
+    invalidateUserTaskCaches(userId);
     const updatedTask = await getTaskById(userId, taskId);
     if (gamificationStats) {
       updatedTask.gamification = gamificationStats;
@@ -293,6 +302,7 @@ const deleteTask = async (userId, taskId) => {
   }
 
   await query('DELETE FROM Tasks WHERE id = $1 AND user_id = $2', [taskId, userId]);
+  invalidateUserTaskCaches(userId);
   return true;
 };
 
@@ -309,6 +319,7 @@ const updateSubtask = async (userId, subtaskId, isCompleted) => {
   if (result.rowCount === 0) {
     throw { statusCode: 403, message: 'Access denied to this subtask' };
   }
+  invalidateUserTaskCaches(userId);
   return true;
 };
 
@@ -325,6 +336,7 @@ const incrementPomodoro = async (userId, taskId) => {
   if (result.rowCount === 0) {
     throw new Error('Task not found or access denied');
   }
+  invalidateUserTaskCaches(userId);
   return true;
 };
 

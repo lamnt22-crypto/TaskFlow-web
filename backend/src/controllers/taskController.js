@@ -10,7 +10,7 @@ const getTasks = async (req, res, next) => {
       search: req.query.search,
       status: req.query.status,
       priority: req.query.priority,
-      categoryId: req.query.categoryId,
+      categoryId: req.query.categoryId || req.query.category,
       dueDate: req.query.dueDate,
       sort: req.query.sort
     };
@@ -67,7 +67,7 @@ const getTaskById = async (req, res, next) => {
 const createTask = async (req, res, next) => {
   try {
     const userId = req.user.userId;
-    let { title, description, categoryId, status, priority, dueDate } = req.body;
+    let { title, description, categoryId, status, priority, dueDate, subtasks } = req.body;
     
     // Validation
     if (!title || typeof title !== 'string' || title.trim() === '') {
@@ -100,7 +100,8 @@ const createTask = async (req, res, next) => {
       categoryId: categoryId ? parseInt(categoryId, 10) : null,
       status: status || 'TODO',
       priority: priority || 'MEDIUM',
-      dueDate: parsedDueDate
+      dueDate: parsedDueDate,
+      ...(Array.isArray(subtasks) ? { subtasks } : {}),
     };
     
     const task = await taskService.createTask(userId, data);
@@ -124,7 +125,7 @@ const updateTask = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Invalid task ID' });
     }
     
-    let { title, description, categoryId, status, priority, dueDate } = req.body;
+    let { title, description, categoryId, status, priority, dueDate, subtasks } = req.body;
     
     const data = {};
     
@@ -170,6 +171,10 @@ const updateTask = async (req, res, next) => {
         }
         data.dueDate = parsed;
       }
+    }
+
+    if (subtasks !== undefined && Array.isArray(subtasks)) {
+      data.subtasks = subtasks;
     }
     
     const task = await taskService.updateTask(userId, taskId, data);

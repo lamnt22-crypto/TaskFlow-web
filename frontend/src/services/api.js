@@ -59,6 +59,7 @@ export const isTokenExpired = (token, bufferMs = 30000) => {
 const api = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL,
   withCredentials: true,
+  timeout: 15000, // 15s timeout to prevent hanging connections on slow mobile networks
   headers: {
     'Content-Type': 'application/json',
   },
@@ -93,6 +94,9 @@ export const ensureFreshAccessToken = async () => {
         }
         setAuthToken(newAccessToken);
         localStorage.setItem('accessToken', newAccessToken);
+        if (res.data?.refreshToken) {
+          setRefreshToken(res.data.refreshToken);
+        }
         if (tokenRefreshedHandler) {
           tokenRefreshedHandler(newAccessToken);
         }
@@ -167,5 +171,27 @@ api.interceptors.response.use(
     return Promise.reject(error);
   },
 );
+
+let keepAliveInterval = null;
+
+/**
+ * Periodically ping backend health endpoint while authenticated to prevent cloud cold starts.
+ */
+export const startKeepAlive = () => {
+  if (keepAliveInterval || typeof window === 'undefined') return;
+  const baseURL = (api.defaults.baseURL || import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
+  if (!baseURL) return;
+
+  keepAliveInterval = setInterval(() => {
+    fetch(`${baseURL}/health`, { method: 'GET' }).catch(() => {});
+  }, 10 * 60 * 1000);
+};
+
+export const stopKeepAlive = () => {
+  if (keepAliveInterval) {
+    clearInterval(keepAliveInterval);
+    keepAliveInterval = null;
+  }
+};
 
 export default api;

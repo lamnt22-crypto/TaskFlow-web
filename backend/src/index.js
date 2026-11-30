@@ -39,6 +39,7 @@ require('dotenv').config();
   'JWT_REFRESH_SECRET',
   'JWT_REFRESH_EXPIRES_IN',
   'SESSION_SECRET',
+  'SENTRY_DSN',
   'NODE_ENV',
 ].forEach((key) => {
   if (typeof process.env[key] === 'string') {
@@ -46,12 +47,25 @@ require('dotenv').config();
   }
 });
 
+const Sentry = require('@sentry/node');
+const sentryDsn = process.env.SENTRY_DSN;
+if (sentryDsn) {
+  Sentry.init({
+    dsn: sentryDsn,
+    environment: process.env.NODE_ENV || 'development',
+    tracesSampleRate: 0.1,
+  });
+}
+
 const express = require('express');
 const cors = require('cors');
+const helmet = require('helmet');
+const compression = require('compression');
 const cookieParser = require('cookie-parser');
 
 // Import configurations and routes
 const { ensureDatabaseReady } = require('./config/database');
+const { globalLimiter, authLimiter } = require('./middlewares/rateLimiter');
 const healthRoutes = require('./routes/health');
 const authRoutes = require('./routes/authRoutes');
 const categoryRoutes = require('./routes/categoryRoutes');
@@ -71,49 +85,98 @@ const app = express();
 // Trust reverse proxy (required on Render/Vercel so req.protocol === 'https' and secure cookies work)
 app.set('trust proxy', 1);
 
-// Create tables if they don't exist
-// require('./models/schema')();
-
 // Start Cron Jobs (Daily Email Reminders)
 const cronService = require('./services/cronService');
 cronService.startCron();
 
 const PORT = process.env.PORT || 5000;
+const isProd = process.env.NODE_ENV === 'production';
 
-// Middlewares
+// Security HTTP Headers
+app.use(
+  helmet({
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", "'unsafe-inline'", 'https://apis.google.com'],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:', 'https://lh3.googleusercontent.com', 'https://avatars.githubusercontent.com'],
+        connectSrc: ["'self'", process.env.BACKEND_URL, process.env.FRONTEND_URL].filter(Boolean),
+      },
+    },
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    crossOriginEmbedderPolicy: false,
+  }),
+);
+
+// Gzip compression for JSON/text responses (never buffer SSE streams)
+app.use(
+  compression({
+    threshold: 1024,
+    filter: (req, res) => {
+      if (req.path.includes('/chat/stream') || req.headers.accept === 'text/event-stream') {
+        return false;
+      }
+      return compression.filter(req, res);
+    },
+  }),
+);
+
+// Strict CORS whitelist (localhost dev, configured FRONTEND_URL, and TaskFlow Vercel deployments)
 const allowedOrigins = [
   'http://localhost:5173',
   'http://localhost:5174',
-  process.env.FRONTEND_URL
-].filter(Boolean);
+  'https://task-flow-web-self.vercel.app',
+  process.env.FRONTEND_URL,
+]
+  .filter(Boolean)
+  .map((o) => o.replace(/\/+$/, ''));
 
-app.use(cors({
-  origin: function (origin, callback) {
-    // allow requests with no origin (like mobile apps or curl requests)
-    if (!origin) return callback(null, true);
-    if (allowedOrigins.indexOf(origin) !== -1 || allowedOrigins.some(o => origin.startsWith(o))) {
-      return callback(null, true);
-    }
-    return callback(null, true); // Allow all in production/demo to prevent CORS blocks
-  },
-  credentials: true
-})); // Enable CORS for frontend with cookies
-app.use(cookieParser()); // Parse incoming cookies
-app.use(express.json()); // Parse incoming JSON requests
+const isAllowedOrigin = (origin) => {
+  if (!origin) return true; // Mobile apps, server-to-server, curl, or OAuth redirects
+  const normalized = origin.replace(/\/+$/, '');
+  if (allowedOrigins.includes(normalized)) return true;
+  if (/^https:\/\/task-flow[a-z0-9-]*\.vercel\.app$/i.test(normalized)) return true;
+  return !isProd;
+};
+
+app.use(
+  cors({
+    origin: function (origin, callback) {
+      if (isAllowedOrigin(origin)) {
+        return callback(null, true);
+      }
+      const err = new Error('Not allowed by CORS');
+      err.statusCode = 403;
+      return callback(err);
+    },
+    credentials: true,
+  }),
+);
+
+app.use(cookieParser());
+app.use(express.json({ limit: '2mb' }));
+
+// Global & Auth Rate Limiters
+app.use('/api/', globalLimiter);
+app.use('/api/auth/login', authLimiter);
+app.use('/api/auth/register', authLimiter);
+app.use('/api/auth/firebase-login', authLimiter);
 
 // OAuth Session Setup (Required by passport for OAuth strategies)
-const isProd = process.env.NODE_ENV === 'production';
-app.use(session({
-  secret: process.env.SESSION_SECRET || 'oauth_session_super_secret',
-  resave: false,
-  saveUninitialized: false,
-  proxy: true,
-  cookie: {
-    secure: isProd,
-    sameSite: isProd ? 'none' : 'lax',
-    maxAge: 1000 * 60 * 10 // 10 minutes session for OAuth flow
-  }
-}));
+app.use(
+  session({
+    secret: process.env.SESSION_SECRET || 'oauth_session_super_secret',
+    resave: false,
+    saveUninitialized: false,
+    proxy: true,
+    cookie: {
+      secure: isProd,
+      sameSite: isProd ? 'none' : 'lax',
+      maxAge: 1000 * 60 * 10, // 10 minutes session for OAuth flow
+    },
+  }),
+);
 app.use(passport.initialize());
 app.use(passport.session());
 
@@ -133,11 +196,16 @@ app.use((req, res, next) => {
   if (req.originalUrl.startsWith('/api/')) {
     return res.status(404).json({
       success: false,
-      message: 'API Endpoint Not Found'
+      message: 'API Endpoint Not Found',
     });
   }
   next();
 });
+
+// Optional Sentry Express Error Handler
+if (sentryDsn) {
+  app.use(Sentry.expressErrorHandler());
+}
 
 // Centralized Error Handling Middleware (must be registered last)
 app.use(errorHandler);

@@ -1,4 +1,5 @@
 const { query } = require('../config/database');
+const { getCached, setCached, deleteCached } = require('../config/cache');
 
 /**
  * Get user profile by ID
@@ -89,7 +90,87 @@ const updateUserProfile = async (userId, data) => {
   return getUserProfile(userId);
 };
 
+const DEFAULT_PREFERENCES = {
+  kanban_column_order: null,
+  default_task_view: 'list',
+  default_sort: 'dueDateAsc',
+  sidebar_collapsed: false,
+  my_tasks_filters: null,
+};
+
+/**
+ * Fetch per-user UI/workspace preferences from PostgreSQL (with in-memory cache).
+ */
+const getUserPreferences = async (userId) => {
+  const cacheKey = `prefs:u:${userId}`;
+  const cached = getCached(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const result = await query(
+    `
+      SELECT user_id, kanban_column_order, default_task_view, default_sort, sidebar_collapsed, my_tasks_filters, updated_at
+      FROM user_preferences
+      WHERE user_id = $1
+    `,
+    [userId]
+  );
+
+  const prefs = result.rows[0] ? { ...DEFAULT_PREFERENCES, ...result.rows[0] } : { user_id: userId, ...DEFAULT_PREFERENCES };
+  setCached(cacheKey, prefs, 120);
+  return prefs;
+};
+
+/**
+ * Upsert per-user UI/workspace preferences so settings persist across Google re-logins & devices.
+ */
+const updateUserPreferences = async (userId, updates = {}) => {
+  const current = await getUserPreferences(userId);
+  const next = {
+    kanban_column_order:
+      updates.kanban_column_order !== undefined ? updates.kanban_column_order : current.kanban_column_order,
+    default_task_view:
+      updates.default_task_view !== undefined ? updates.default_task_view : current.default_task_view,
+    default_sort:
+      updates.default_sort !== undefined ? updates.default_sort : current.default_sort,
+    sidebar_collapsed:
+      updates.sidebar_collapsed !== undefined ? Boolean(updates.sidebar_collapsed) : Boolean(current.sidebar_collapsed),
+    my_tasks_filters:
+      updates.my_tasks_filters !== undefined ? updates.my_tasks_filters : current.my_tasks_filters,
+  };
+
+  const result = await query(
+    `
+      INSERT INTO user_preferences
+        (user_id, kanban_column_order, default_task_view, default_sort, sidebar_collapsed, my_tasks_filters, updated_at)
+      VALUES ($1, $2, $3, $4, $5, $6, NOW())
+      ON CONFLICT (user_id)
+      DO UPDATE SET
+        kanban_column_order = EXCLUDED.kanban_column_order,
+        default_task_view = EXCLUDED.default_task_view,
+        default_sort = EXCLUDED.default_sort,
+        sidebar_collapsed = EXCLUDED.sidebar_collapsed,
+        my_tasks_filters = EXCLUDED.my_tasks_filters,
+        updated_at = NOW()
+      RETURNING user_id, kanban_column_order, default_task_view, default_sort, sidebar_collapsed, my_tasks_filters, updated_at
+    `,
+    [
+      userId,
+      next.kanban_column_order ? JSON.stringify(next.kanban_column_order) : null,
+      next.default_task_view,
+      next.default_sort,
+      next.sidebar_collapsed,
+      next.my_tasks_filters ? JSON.stringify(next.my_tasks_filters) : null,
+    ]
+  );
+
+  const saved = { ...DEFAULT_PREFERENCES, ...result.rows[0] };
+  setCached(`prefs:u:${userId}`, saved, 120);
+  return saved;
+};
+
 module.exports = {
   getUserProfile,
   updateUserProfile,
+  getUserPreferences,
+  updateUserPreferences,
 };

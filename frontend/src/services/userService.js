@@ -18,3 +18,13 @@ export const uploadAvatar = async (formData) => {
   });
   return response.data;
 };
+
+export const getUserPreferences = async () => {
+  const response = await api.get('/users/preferences');
+  return response.data;
+};
+
+export const updateUserPreferences = async (preferencesData) => {
+  const response = await api.put('/users/preferences', preferencesData);
+  return response.data;
+};

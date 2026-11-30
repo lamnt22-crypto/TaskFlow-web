@@ -81,11 +81,15 @@ const refreshToken = async (req, res, next) => {
     }
 
     const result = await authService.refreshAccessToken(rawRefreshToken);
+    if (result.refreshToken) {
+      res.cookie('refreshToken', result.refreshToken, getRefreshCookieOptions(result.days || 7));
+    }
 
     return res.status(200).json({
       success: true,
       message: 'Token refreshed successfully',
       accessToken: result.accessToken,
+      refreshToken: result.refreshToken,
     });
   } catch (error) {
     next(error);

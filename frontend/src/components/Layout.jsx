@@ -1,10 +1,12 @@
-import React, { useContext, useState, useEffect, useRef } from 'react';
+import React, { useContext, useState, useEffect, useRef, useMemo } from 'react';
 import Sidebar from './Sidebar';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { useNetworkState } from 'react-use';
 import { AuthContext } from '../context/AuthContext';
 import { useTranslation } from 'react-i18next';
-import api from '../services/api';
+import { getTasks } from '../services/taskService';
 import PomodoroWidget from './PomodoroWidget';
 import KeyboardShortcutsManager from './KeyboardShortcutsManager';
 import CommandPalette from './CommandPalette';
@@ -14,10 +16,11 @@ import { resolveAvatarUrl } from '../utils/avatarUrl';
 const Layout = ({ children }) => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, isAuthenticated } = useContext(AuthContext);
-  const { t } = useTranslation();
-  
-  const [notifications, setNotifications] = useState([]);
+  const { user, isAuthenticated, preferences, updatePreferences } = useContext(AuthContext);
+  const { t, i18n } = useTranslation();
+  const { online } = useNetworkState();
+  const userId = user?.userId || user?.id || null;
+
   const [showNotifications, setShowNotifications] = useState(false);
   const [avatarLoadError, setAvatarLoadError] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -30,6 +33,16 @@ const Layout = ({ children }) => {
   });
   const dropdownRef = useRef(null);
 
+  // Sync sidebar collapsed preference from backend upon login
+  useEffect(() => {
+    if (typeof preferences?.sidebar_collapsed === 'boolean') {
+      setSidebarCollapsed(preferences.sidebar_collapsed);
+      try {
+        localStorage.setItem('taskflow_sidebar_collapsed', String(preferences.sidebar_collapsed));
+      } catch {}
+    }
+  }, [preferences?.sidebar_collapsed]);
+
   const toggleSidebarCollapse = () => {
     setSidebarCollapsed((prev) => {
       const next = !prev;
@@ -38,6 +51,7 @@ const Layout = ({ children }) => {
       } catch {
         // Ignore storage restrictions
       }
+      updatePreferences?.({ sidebar_collapsed: next });
       return next;
     });
   };
@@ -77,60 +91,58 @@ const Layout = ({ children }) => {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  // Fetch notifications on mount and on route change
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    
-    const fetchNotifications = async () => {
-      try {
-        const response = await api.get('/tasks');
-        const tasks = Array.isArray(response.data?.data) ? response.data.data : (Array.isArray(response.data) ? response.data : []);
-        const now = new Date();
-        now.setHours(0,0,0,0);
-        
-        const tomorrow = new Date(now);
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        
-        const notifs = [];
-        
-        tasks.forEach(task => {
-          if (task.status === 'COMPLETED' || !task.due_date) return;
-          
-          const dueDate = new Date(task.due_date);
-          dueDate.setHours(0,0,0,0);
-          
-          if (dueDate < now) {
-            notifs.push({
-              id: task.id,
-              title: task.title,
-              type: 'overdue',
-              date: task.due_date
-            });
-          } else if (dueDate.getTime() === tomorrow.getTime()) {
-            notifs.push({
-              id: task.id,
-              title: task.title,
-              type: 'dueTomorrow',
-              date: task.due_date
-            });
-          }
+  // Share cached all-tasks query via React Query instead of hitting /api/tasks on every route transition
+  const { data: cachedTasksRes } = useQuery({
+    queryKey: ['tasks', userId, 'all'],
+    queryFn: () => getTasks(),
+    enabled: Boolean(isAuthenticated && userId),
+    staleTime: 30 * 1000,
+  });
+
+  const notifications = useMemo(() => {
+    const tasks = Array.isArray(cachedTasksRes?.data)
+      ? cachedTasksRes.data
+      : Array.isArray(cachedTasksRes)
+        ? cachedTasksRes
+        : [];
+    const now = new Date();
+    now.setHours(0, 0, 0, 0);
+
+    const tomorrow = new Date(now);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+
+    const notifs = [];
+    tasks.forEach((task) => {
+      if (task.status === 'COMPLETED' || !task.due_date) return;
+
+      const dueDate = new Date(task.due_date);
+      dueDate.setHours(0, 0, 0, 0);
+
+      if (dueDate < now) {
+        notifs.push({
+          id: task.id,
+          title: task.title,
+          type: 'overdue',
+          date: task.due_date,
         });
-        
-        // Sort: overdue first, then tomorrow
-        notifs.sort((a, b) => {
-          if (a.type === 'overdue' && b.type !== 'overdue') return -1;
-          if (a.type !== 'overdue' && b.type === 'overdue') return 1;
-          return new Date(a.date) - new Date(b.date);
+      } else if (dueDate.getTime() === tomorrow.getTime()) {
+        notifs.push({
+          id: task.id,
+          title: task.title,
+          type: 'dueTomorrow',
+          date: task.due_date,
         });
-        
-        setNotifications(notifs);
-      } catch (err) {
-        console.error('Failed to fetch notifications', err);
       }
-    };
-    
-    fetchNotifications();
-  }, [location.pathname, isAuthenticated]);
+    });
+
+    notifs.sort((a, b) => {
+      if (a.type === 'overdue' && b.type !== 'overdue') return -1;
+      if (a.type !== 'overdue' && b.type === 'overdue') return 1;
+      return new Date(a.date) - new Date(b.date);
+    });
+
+    return notifs;
+  }, [cachedTasksRes]);
 
   const handleNotificationClick = (taskId) => {
     setShowNotifications(false);
@@ -149,6 +161,13 @@ const Layout = ({ children }) => {
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
       <div className="flex-1 flex flex-col min-h-screen min-w-0">
+        {online === false && (
+          <div className="bg-amber-500 text-white text-center py-1.5 px-4 text-xs sm:text-sm font-semibold z-40 shadow-sm">
+            {i18n.language === 'vi'
+              ? '📶 Mất kết nối mạng — đang hiển thị dữ liệu đã lưu'
+              : '📶 Offline — displaying cached workspace data'}
+          </div>
+        )}
         <header className="h-16 glass-effect sticky top-0 flex items-center justify-between px-4 sm:px-6 lg:px-8 shrink-0 z-20 relative">
           {user?.theme_color && (
             <div

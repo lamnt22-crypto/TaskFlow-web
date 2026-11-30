@@ -1,6 +1,11 @@
 const { query } = require('../config/database');
+const { getCached, setCached, deleteCached } = require('../config/cache');
 
 const getCategories = async (userId) => {
+  const cacheKey = `categories:u:${userId}`;
+  const cached = getCached(cacheKey);
+  if (cached !== undefined) return cached;
+
   const result = await query(
     `
       SELECT id, user_id, name, color, created_at
@@ -11,6 +16,7 @@ const getCategories = async (userId) => {
     [userId]
   );
 
+  setCached(cacheKey, result.rows, 120);
   return result.rows;
 };
 
@@ -24,6 +30,7 @@ const createCategory = async (userId, name, color) => {
       `,
       [userId, name, color]
     );
+    deleteCached(`categories:u:${userId}`);
     return result.rows[0];
   }
 
@@ -35,6 +42,7 @@ const createCategory = async (userId, name, color) => {
     `,
     [userId, name]
   );
+  deleteCached(`categories:u:${userId}`);
   return result.rows[0];
 };
 
@@ -70,6 +78,7 @@ const updateCategory = async (userId, categoryId, name, color) => {
     params
   );
 
+  deleteCached(`categories:u:${userId}`);
   return result.rows[0];
 };
 
@@ -85,6 +94,7 @@ const deleteCategory = async (userId, categoryId) => {
 
   try {
     await query('DELETE FROM Categories WHERE id = $1 AND user_id = $2', [categoryId, userId]);
+    deleteCached(`categories:u:${userId}`);
   } catch (error) {
     if (error.code === '23503') {
       throw { statusCode: 409, message: 'Cannot delete category because it is used by one or more tasks' };

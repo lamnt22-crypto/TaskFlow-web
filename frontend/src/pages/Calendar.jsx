@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useContext } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { AuthContext } from '../context/AuthContext';
 import Layout from '../components/Layout';
 import TaskModal from '../components/TaskModal';
 import { getTasks, createTask, updateTask } from '../services/taskService';
@@ -25,9 +27,9 @@ import {
 import { vi as viLocale, enUS as enLocale } from 'date-fns/locale';
 
 const Calendar = () => {
-  const [tasks, setTasks] = useState([]);
-  const [categories, setCategories] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { user } = useContext(AuthContext);
+  const userId = user?.userId || user?.id || null;
+  const queryClient = useQueryClient();
 
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState(new Date());
@@ -46,27 +48,42 @@ const Calendar = () => {
   const isVi = i18n.language === 'vi';
   const dateLocale = isVi ? viLocale : enLocale;
 
-  const fetchCalendarData = async () => {
-    try {
-      const [tasksRes, catRes] = await Promise.all([getTasks(), getCategories()]);
-      const cats = catRes.data || [];
-      setCategories(cats);
+  const { data: rawTasks = [], isLoading: tasksLoading } = useQuery({
+    queryKey: ['tasks', userId, 'all'],
+    queryFn: async () => {
+      const res = await getTasks();
+      return res?.success && Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: Boolean(userId),
+    staleTime: 30 * 1000,
+  });
 
-      const enrichedTasks = (tasksRes.data || []).map((task) => ({
+  const { data: categories = [] } = useQuery({
+    queryKey: ['categories', userId],
+    queryFn: async () => {
+      const res = await getCategories();
+      return res?.success && Array.isArray(res.data) ? res.data : [];
+    },
+    enabled: Boolean(userId),
+    staleTime: 60 * 1000,
+  });
+
+  const tasks = useMemo(
+    () =>
+      rawTasks.map((task) => ({
         ...task,
-        category: cats.find((c) => c.id === task.category_id) || null,
-      }));
-      setTasks(enrichedTasks);
-    } catch (error) {
-      console.error('Error fetching calendar data:', error);
-    } finally {
-      setLoading(false);
-    }
-  };
+        category: categories.find((c) => c.id === task.category_id) || null,
+      })),
+    [rawTasks, categories],
+  );
 
-  useEffect(() => {
-    fetchCalendarData();
-  }, []);
+  const loading = tasksLoading && rawTasks.length === 0;
+
+  const fetchCalendarData = () => {
+    queryClient.invalidateQueries({ queryKey: ['tasks'] });
+    queryClient.invalidateQueries({ queryKey: ['taskStats'] });
+    queryClient.invalidateQueries({ queryKey: ['categories'] });
+  };
 
   useEffect(() => {
     const handleOpenCreateModal = () => handleOpenCreateForDate(selectedDate);
