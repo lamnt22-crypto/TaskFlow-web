@@ -60,15 +60,15 @@ const PomodoroWidget = () => {
         initial={{ opacity: 0, y: 50, scale: 0.9 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         exit={{ opacity: 0, y: 50, scale: 0.9 }}
-        className="fixed bottom-24 left-4 lg:left-auto lg:bottom-6 lg:right-24 z-40 flex flex-col items-start lg:items-end max-w-[calc(100vw-6rem)] sm:max-w-none"
+        className="fixed bottom-24 left-3 sm:left-4 lg:left-auto lg:bottom-6 lg:right-24 z-50 flex flex-col items-start lg:items-end max-w-[calc(100vw-1.5rem)] sm:max-w-none"
       >
-        <div className={`bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden backdrop-blur-xl transition-all ${isExpanded ? 'w-68 sm:w-72' : 'w-auto min-w-[168px]'}`}>
+        <div className={`bg-white/95 dark:bg-slate-900/95 rounded-2xl shadow-2xl border border-slate-200/90 dark:border-slate-800 overflow-hidden backdrop-blur-2xl transition-all ${isExpanded ? 'w-[calc(100vw-2rem)] max-w-[320px] sm:w-72' : 'w-auto min-w-[170px]'}`}>
           
           {/* Header (collapsible toggle) */}
           <div 
             role="button"
             tabIndex={0}
-            className="px-3.5 sm:px-4 py-2.5 sm:py-3 bg-slate-50 dark:bg-slate-800/80 flex items-center justify-between gap-3 cursor-pointer border-b border-slate-100 dark:border-slate-700/50 select-none hover:bg-slate-100/80 dark:hover:bg-slate-750 transition-colors"
+            className="px-3.5 sm:px-4 py-2.5 sm:py-3 bg-slate-50/90 dark:bg-slate-800/90 flex items-center justify-between gap-3 cursor-pointer border-b border-slate-100 dark:border-slate-700/50 select-none hover:bg-slate-100/90 dark:hover:bg-slate-750 transition-colors"
             onClick={() => setIsExpanded((prev) => !prev)}
             onKeyDown={(e) => {
               if (e.key === 'Enter' || e.key === ' ') {
@@ -79,16 +79,33 @@ const PomodoroWidget = () => {
           >
             <div className="flex items-center gap-2 min-w-0 pointer-events-none">
               <span className="text-lg sm:text-xl shrink-0">🍅</span>
-              <span className="font-semibold text-xs sm:text-sm text-slate-800 dark:text-slate-100 truncate">
-                {isExpanded ? (activeTask?.title || 'Focus Timer') : formatTime(timeLeft)}
+              <span className="font-bold text-xs sm:text-sm text-slate-800 dark:text-slate-100 truncate">
+                {isExpanded ? (activeTask?.title || 'Pomodoro Timer') : formatTime(timeLeft)}
               </span>
             </div>
-            <div className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors pointer-events-none p-1">
-              {isExpanded ? (
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
-              ) : (
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" /></svg>
-              )}
+            <div className="flex items-center gap-1 shrink-0">
+              {/* Quick Close Button directly on header */}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  stopFocus();
+                }}
+                className="p-1 text-slate-400 hover:text-red-500 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors"
+                title="Đóng / Hủy đồng hồ"
+                aria-label="Đóng Pomodoro"
+              >
+                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
+                </svg>
+              </button>
+              <div className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors p-0.5">
+                {isExpanded ? (
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" /></svg>
+                ) : (
+                  <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 15l7-7 7 7" /></svg>
+                )}
+              </div>
             </div>
           </div>
 
