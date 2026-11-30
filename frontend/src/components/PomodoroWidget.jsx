@@ -15,12 +15,7 @@ const PomodoroWidget = () => {
     startTimer
   } = useContext(PomodoroContext);
 
-  const [isExpanded, setIsExpanded] = useState(() => {
-    if (typeof window !== 'undefined') {
-      return window.innerWidth >= 768;
-    }
-    return true;
-  });
+  const [isExpanded, setIsExpanded] = useState(true);
 
   // If no task is active and timer is at 0, don't show the widget
   if (!activeTask) return null;
@@ -71,22 +66,30 @@ const PomodoroWidget = () => {
           
           {/* Header (collapsible toggle) */}
           <div 
-            className="px-3.5 sm:px-4 py-2.5 sm:py-3 bg-slate-50 dark:bg-slate-800/80 flex items-center justify-between gap-3 cursor-pointer border-b border-slate-100 dark:border-slate-700/50"
-            onClick={() => setIsExpanded(!isExpanded)}
+            role="button"
+            tabIndex={0}
+            className="px-3.5 sm:px-4 py-2.5 sm:py-3 bg-slate-50 dark:bg-slate-800/80 flex items-center justify-between gap-3 cursor-pointer border-b border-slate-100 dark:border-slate-700/50 select-none hover:bg-slate-100/80 dark:hover:bg-slate-750 transition-colors"
+            onClick={() => setIsExpanded((prev) => !prev)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setIsExpanded((prev) => !prev);
+              }
+            }}
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-2 min-w-0 pointer-events-none">
               <span className="text-lg sm:text-xl shrink-0">🍅</span>
               <span className="font-semibold text-xs sm:text-sm text-slate-800 dark:text-slate-100 truncate">
-                {isExpanded ? 'Focus Timer' : formatTime(timeLeft)}
+                {isExpanded ? (activeTask?.title || 'Focus Timer') : formatTime(timeLeft)}
               </span>
             </div>
-            <button className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors">
+            <div className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition-colors pointer-events-none p-1">
               {isExpanded ? (
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
               ) : (
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 15l7-7 7 7" /></svg>
               )}
-            </button>
+            </div>
           </div>
 
           {/* Body */}
