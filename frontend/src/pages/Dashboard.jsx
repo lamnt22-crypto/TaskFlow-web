@@ -68,7 +68,7 @@ const Dashboard = () => {
   });
 
   const {
-    data: allTasks = [],
+    data: rawAllTasks = [],
     isLoading: tasksLoading,
     error: tasksError,
   } = useQuery({
@@ -81,7 +81,12 @@ const Dashboard = () => {
     staleTime: 30 * 1000,
   });
 
-  const { data: categories = [] } = useQuery({
+  const allTasks = useMemo(
+    () => (Array.isArray(rawAllTasks) ? rawAllTasks : Array.isArray(rawAllTasks?.data) ? rawAllTasks.data : []),
+    [rawAllTasks],
+  );
+
+  const { data: rawCategories = [] } = useQuery({
     queryKey: ['categories', userId],
     queryFn: async () => {
       const res = await getCategories();
@@ -90,6 +95,11 @@ const Dashboard = () => {
     enabled: Boolean(userId),
     staleTime: 60 * 1000,
   });
+
+  const categories = useMemo(
+    () => (Array.isArray(rawCategories) ? rawCategories : Array.isArray(rawCategories?.data) ? rawCategories.data : []),
+    [rawCategories],
+  );
 
   const isLoading = (statsLoading && !stats) || (tasksLoading && allTasks.length === 0);
   const rawError = statsError || tasksError;

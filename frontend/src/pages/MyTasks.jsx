@@ -386,7 +386,7 @@ const MyTasks = () => {
   const handleDeleteConfirm = async (taskId) => {
     const previousTasks = queryClient.getQueryData(currentQueryKey);
     queryClient.setQueryData(currentQueryKey, (old = []) =>
-      old.filter((item) => item.id !== taskId),
+      (Array.isArray(old) ? old : []).filter((item) => item.id !== taskId),
     );
     try {
       await deleteTask(taskId);
@@ -448,7 +448,7 @@ const MyTasks = () => {
     const newStatus = task.status === "COMPLETED" ? "TODO" : "COMPLETED";
     const previousTasks = queryClient.getQueryData(currentQueryKey);
     queryClient.setQueryData(currentQueryKey, (old = []) =>
-      old.map((item) => (item.id === task.id ? { ...item, status: newStatus } : item)),
+      (Array.isArray(old) ? old : []).map((item) => (item.id === task.id ? { ...item, status: newStatus } : item)),
     );
 
     try {

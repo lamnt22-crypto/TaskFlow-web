@@ -217,14 +217,14 @@ const Kanban = () => {
     staleTime: 60 * 1000,
   });
 
-  const tasks = useMemo(
-    () =>
-      rawTasks.map((task) => ({
-        ...task,
-        category: categories.find((c) => c.id === task.category_id) || null,
-      })),
-    [rawTasks, categories],
-  );
+  const tasks = useMemo(() => {
+    const taskList = Array.isArray(rawTasks) ? rawTasks : Array.isArray(rawTasks?.data) ? rawTasks.data : [];
+    const catList = Array.isArray(categories) ? categories : Array.isArray(categories?.data) ? categories.data : [];
+    return taskList.map((task) => ({
+      ...task,
+      category: catList.find((c) => c.id === task.category_id) || null,
+    }));
+  }, [rawTasks, categories]);
 
   const loading = tasksLoading && rawTasks.length === 0;
 

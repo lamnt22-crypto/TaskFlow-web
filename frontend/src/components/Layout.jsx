@@ -92,18 +92,21 @@ const Layout = ({ children }) => {
   }, []);
 
   // Share cached all-tasks query via React Query instead of hitting /api/tasks on every route transition
-  const { data: cachedTasksRes } = useQuery({
+  const { data: cachedTasks = [] } = useQuery({
     queryKey: ['tasks', userId, 'all'],
-    queryFn: () => getTasks(),
+    queryFn: async () => {
+      const res = await getTasks();
+      return res?.success && Array.isArray(res.data) ? res.data : [];
+    },
     enabled: Boolean(isAuthenticated && userId),
     staleTime: 30 * 1000,
   });
 
   const notifications = useMemo(() => {
-    const tasks = Array.isArray(cachedTasksRes?.data)
-      ? cachedTasksRes.data
-      : Array.isArray(cachedTasksRes)
-        ? cachedTasksRes
+    const tasks = Array.isArray(cachedTasks)
+      ? cachedTasks
+      : Array.isArray(cachedTasks?.data)
+        ? cachedTasks.data
         : [];
     const now = new Date();
     now.setHours(0, 0, 0, 0);
